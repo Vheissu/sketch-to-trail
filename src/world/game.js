@@ -55,13 +55,11 @@ export function createGame(stage, input, hooks = {}) {
     const fz = T.tz[0];
     const az = Math.atan2(-fx, -fz);
     const fit = fitDistance();
+    // The page starts in the same orientation as the photo, then swings
+    // round behind the rider as it tips.
     const polarA = 0.12;
     pagePose.target.set(0, 0, 0);
-    pagePose.pos.set(
-      Math.sin(polarA) * Math.sin(az) * fit,
-      Math.cos(polarA) * fit,
-      Math.sin(polarA) * Math.cos(az) * fit,
-    );
+    pagePose.pos.set(0, Math.cos(polarA) * fit, Math.sin(polarA) * fit);
     pagePose.fov = FOV_PAGE;
 
     const polarB = 1.02;
@@ -82,13 +80,14 @@ export function createGame(stage, input, hooks = {}) {
     camHeading += angleDelta(camHeading, Math.atan2(p.tx, p.tz)) * damp(3.4, dt);
     const dx = Math.sin(camHeading);
     const dz = Math.cos(camHeading);
-    const back = 7.6;
+    const back = 6.9;
     const cx = st.x - dx * back;
     const cz = st.z - dz * back;
     const floor = world.heightAt(cx, cz);
-    out.pos.set(cx, Math.max(st.y + 3.0, floor + 1.7), cz);
+    out.pos.set(cx, Math.max(st.y + 2.75, floor + 1.7), cz);
     out.target.set(ahead.x, Math.max(ahead.h, st.y - 1.2) + 0.9, ahead.z);
-    out.fov = 58 + clamp(st.v / 14, 0, 1) * 9;
+    // A tall screen needs a wider lens to keep the trail in view.
+    out.fov = (camera.aspect < 1 ? 74 : 58) + clamp(st.v / 14, 0, 1) * 9;
     return out;
   }
 

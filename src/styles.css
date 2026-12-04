@@ -149,7 +149,7 @@ body {
 
 .lede {
   margin: 14px 0 0;
-  max-width: 30ch;
+  max-width: 36ch;
   font-size: clamp(19px, 2.4vw, 24px);
   color: var(--graphite);
 }
@@ -276,7 +276,7 @@ textarea:focus-visible {
 .callout b {
   position: absolute;
   white-space: nowrap;
-  font: 400 21px/1 var(--hand);
+  font: 400 clamp(13px, 2.2vw, 21px)/1 var(--hand);
   color: var(--pencil);
   background: rgba(243, 234, 216, 0.9);
   padding: 2px 6px 0;
@@ -322,12 +322,12 @@ textarea:focus-visible {
   display: grid;
   grid-template-columns: minmax(0, 1.55fr) minmax(260px, 0.75fr);
   gap: clamp(14px, 2.5vw, 30px);
-  align-items: stretch;
+  align-items: start;
 }
 
 .map-frame {
   position: relative;
-  min-height: 320px;
+  min-height: 260px;
   background: var(--paper-shade);
   border: 1px solid rgba(42, 38, 34, 0.3);
   border-radius: 3px 8px 5px 4px;
@@ -626,6 +626,14 @@ textarea:focus-visible {
 @media (pointer: coarse) {
   .touch {
     display: flex;
+  }
+
+  .text-btn kbd {
+    display: none;
+  }
+
+  .progress {
+    width: 38vw;
   }
 
   .hint {

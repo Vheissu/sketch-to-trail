@@ -18,6 +18,7 @@ const els = {
   toast: $('#toast'),
   stage: $('#stage'),
   map: $('#map'),
+  mapFrame: $('.map-frame'),
   uploadBtn: $('#upload-btn'),
   sampleBtn: $('#sample-btn'),
   file: $('#file'),
@@ -141,20 +142,20 @@ function loadImage(url) {
 function placeCallouts() {
   const course = app.sample.course;
   const path = buildPath(course);
-  const mid = path.at(path.length * 0.5);
+  const mid = path.at(path.length * 0.3);
   const items = [
-    { p: { x: mid.x / path.aspect, y: mid.y }, text: 'one continuous route' },
-    { p: course.route[0], text: 'start' },
-    { p: course.route[course.route.length - 1], text: 'finish' },
+    { p: { x: mid.x / path.aspect, y: mid.y }, text: 'one continuous route', dir: mid.y > 0.6 ? 'down' : 'up' },
+    { p: course.route[0], text: 'start', dir: 'down' },
+    { p: course.route[course.route.length - 1], text: 'finish', dir: 'up' },
   ];
-  const lm = course.landmarks.find((l) => ['creek', 'bridge', 'jump'].includes(l.label)) || course.landmarks[0];
-  if (lm) items.push({ p: { x: lm.lx, y: lm.ly }, text: 'handwritten labels' });
+  // Point at the label written furthest to the right, clear of the others.
+  const lm = course.landmarks.slice().sort((a, b) => b.lx - a.lx)[0];
+  if (lm) items.push({ p: { x: lm.lx, y: lm.ly }, text: 'handwritten labels', dir: lm.ly < 0.6 ? 'down' : 'up' });
   els.callouts.innerHTML = '';
   for (const item of items) {
     const el = document.createElement('span');
-    const dir = item.p.y < 0.5 ? 'down' : 'up';
-    const side = item.p.x > 0.72 ? ' left' : '';
-    el.className = `callout ${dir}${side}`;
+    const side = item.p.x > 0.55 ? ' left' : '';
+    el.className = `callout ${item.dir}${side}`;
     el.style.left = `${(item.p.x * 100).toFixed(1)}%`;
     el.style.top = `${(item.p.y * 100).toFixed(1)}%`;
     const pin = document.createElement('i');
@@ -196,7 +197,7 @@ function setActions(list) {
 
 function setProblems(list) {
   els.problems.innerHTML = '';
-  const items = (list || []).filter(Boolean);
+  const items = [...new Set((list || []).filter(Boolean))];
   els.problems.hidden = items.length === 0;
   for (const text of items) {
     const li = document.createElement('li');
@@ -218,9 +219,18 @@ function renderOrder(course, diff = null) {
   }
 }
 
+function sizeMapFrame() {
+  const img = app.image?.img;
+  if (!img || !els.mapFrame) return;
+  const w = els.mapFrame.clientWidth || 1;
+  const h = Math.min(window.innerHeight * 0.86, (w * img.height) / img.width);
+  els.mapFrame.style.height = `${Math.max(260, Math.round(h))}px`;
+}
+
 function openMap(mode, data = {}) {
   show('map');
   map.setImage(app.image.img);
+  sizeMapFrame();
   els.editForm.hidden = true;
   els.mapStatus.classList.remove('is-error');
   setProblems([]);
@@ -295,7 +305,11 @@ async function interpret() {
   if (!app.image || app.busy) return;
   app.busy = true;
   openMap('reading');
-  const res = await api.interpret({ image: app.image.dataUrl, aspect: app.image.aspect });
+  const res = await api.interpret({
+    image: app.image.dataUrl,
+    aspect: app.image.aspect,
+    rotated: Boolean(app.image.rotated),
+  });
   app.busy = false;
   if (!res.ok) {
     map.clearCourse();
@@ -340,9 +354,10 @@ async function handleFile(file) {
     canvas.width = w;
     canvas.height = h;
     canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    const clean = canvas.toDataURL('image/jpeg', 0.9);
+    const forModel = prepareForModel(canvas);
     if (app.image?.url && app.image.url.startsWith('blob:')) URL.revokeObjectURL(app.image.url);
-    app.image = { url: dataUrl, img, aspect: w / h, dataUrl, name: file.name };
+    app.image = { url: clean, img, aspect: w / h, dataUrl: forModel.dataUrl, rotated: forModel.rotated, name: file.name };
     app.course = null;
     app.previous = null;
     app.diff = null;
@@ -352,6 +367,47 @@ async function handleFile(file) {
   } catch (err) {
     toast(err.message || 'That file could not be opened. Try a PNG or JPEG photo.', 4000);
   }
+}
+
+/**
+ * Prepare the photo for the interpreter: turn a portrait page to landscape,
+ * which it reads more accurately, and draw a faint numbered grid over it so
+ * the positions it reports can be trusted. The rider only ever sees the
+ * clean photo.
+ */
+function prepareForModel(canvas) {
+  const rotated = canvas.height > canvas.width;
+  const out = document.createElement('canvas');
+  out.width = rotated ? canvas.height : canvas.width;
+  out.height = rotated ? canvas.width : canvas.height;
+  const ctx = out.getContext('2d');
+  if (rotated) {
+    ctx.translate(out.width, 0);
+    ctx.rotate(Math.PI / 2);
+    ctx.drawImage(canvas, 0, 0);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  } else {
+    ctx.drawImage(canvas, 0, 0);
+  }
+  const size = Math.max(out.width, out.height);
+  ctx.strokeStyle = 'rgba(40, 70, 110, 0.2)';
+  ctx.lineWidth = Math.max(1, size / 900);
+  ctx.fillStyle = 'rgba(40, 70, 110, 0.8)';
+  ctx.font = `${Math.round(size / 52)}px Kalam, sans-serif`;
+  ctx.textBaseline = 'alphabetic';
+  for (let i = 1; i < 10; i++) {
+    const x = Math.round((out.width * i) / 10);
+    const y = Math.round((out.height * i) / 10);
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, out.height);
+    ctx.moveTo(0, y);
+    ctx.lineTo(out.width, y);
+    ctx.stroke();
+    ctx.fillText((i / 10).toFixed(1), x + 4, out.height - 6);
+    ctx.fillText((i / 10).toFixed(1), 4, y - 4);
+  }
+  return { dataUrl: out.toDataURL('image/jpeg', 0.92), rotated };
 }
 
 async function runSample() {
@@ -475,7 +531,10 @@ function resize() {
   const w = window.innerWidth;
   const h = window.innerHeight;
   game.resize(w, h);
-  if (app.screen === 'map') map.redraw();
+  if (app.screen === 'map') {
+    sizeMapFrame();
+    map.redraw();
+  }
 }
 
 els.uploadBtn.addEventListener('click', () => els.file.click());
@@ -520,5 +579,18 @@ async function boot() {
     els.statusNote.textContent = 'No API key on the server, so uploads will not be interpreted. The sample runs without one.';
   }
 }
+
+// A small hook so the end-to-end check can read what the app is holding.
+window.__sketchToTrail = {
+  get course() {
+    return app.course;
+  },
+  get screen() {
+    return app.screen;
+  },
+  get ride() {
+    return game.ride ? { ...game.ride.state, length: game.ride.length } : null;
+  },
+};
 
 boot();

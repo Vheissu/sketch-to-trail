@@ -129,8 +129,8 @@ export function buildWorld(course, opts = {}) {
     return 1 - smoothstep(0.08 * S, margin, over);
   };
   const baseAt = (x, z) => {
-    let h = 24 * (fbm(x / 78 + 3.1, z / 78 - 1.7, 4) - 0.44);
-    h += 3.6 * (fbm(x / 21, z / 21, 2) - 0.5);
+    let h = 33 * (fbm(x / 78 + 3.1, z / 78 - 1.7, 4) - 0.44);
+    h += 4.5 * (fbm(x / 21, z / 21, 2) - 0.5);
     for (const b of bumps) {
       const d2 = (x - b.x) ** 2 + (z - b.z) ** 2;
       h += b.h * Math.exp(-d2 / (2 * b.r * b.r));
@@ -143,19 +143,38 @@ export function buildWorld(course, opts = {}) {
   profile = limitSlope(profile, T.ds, 0.3);
 
   // ---- creeks -----------------------------------------------------------
+  const distToTrailRaw = (x, z) => {
+    let best = Infinity;
+    for (let i = 0; i <= m; i += 2) {
+      const d2 = (T.x[i] - x) ** 2 + (T.z[i] - z) ** 2;
+      if (d2 < best) best = d2;
+    }
+    return Math.sqrt(best);
+  };
+
   const creeks = features.creeks.map((c) => {
     const nx = -c.tz;
     const nz = c.tx;
     const reach = Math.min(0.62 * S, 110);
-    const points = [];
-    const steps = 46;
-    for (let k = 0; k <= steps; k++) {
-      const u = (k / steps - 0.5) * 2 * reach;
-      // A gentle meander that is exactly zero at the crossing so the creek
-      // meets the trail where the label says it does.
-      const wobble = (noise(u / 26 + 11.3, c.i * 0.37) - 0.5) * 18 * smoothstep(0, 22, Math.abs(u));
-      points.push({ x: c.x + nx * u + c.tx * wobble, z: c.z + nz * u + c.tz * wobble });
-    }
+    const steps = 23;
+    // A creek runs out from the crossing until it would meet another part of
+    // the trail, so it never cuts the route twice.
+    const arm = (sign) => {
+      const pts = [];
+      for (let k = 1; k <= steps; k++) {
+        const u = sign * (k / steps) * reach;
+        // A gentle meander that is exactly zero at the crossing so the creek
+        // meets the trail where the label says it does.
+        const wobble = (noise(u / 26 + 11.3, c.i * 0.37) - 0.5) * 18 * smoothstep(0, 22, Math.abs(u));
+        const x = c.x + nx * u + c.tx * wobble;
+        const z = c.z + nz * u + c.tz * wobble;
+        if (Math.abs(u) > 6 && distToTrailRaw(x, z) < 15) break;
+        if (x < minX + 4 || x > maxX - 4 || z < minZ + 4 || z > maxZ - 4) break;
+        pts.push({ x, z });
+      }
+      return pts;
+    };
+    const points = [...arm(-1).reverse(), { x: c.x, z: c.z }, ...arm(1)];
     const bed = profile[c.i] - 2.1;
     const bridged = features.bridges.some((b) => Math.abs(b.s - c.s) < 10);
     return { ...c, points, bed, level: bed + 0.45, halfWidth: 3.1, bridged };
@@ -331,10 +350,14 @@ n  };
   const colliders = [];
   const addProp = (kind, x, z, scale, collide) => {
     const n = nearestTrail(x, z, {});
+    const radius = kind === 'tree' ? 0.55 * scale : 0.75 * scale;
+    // Nothing may sit on the centre line: a rider who never touches the
+    // controls has to be able to finish the run.
+    if (n.i >= 0 && Math.abs(n.d) < radius + 0.6) return null;
     const item = { kind, x, z, scale, rot: random() * Math.PI * 2, s: n.i >= 0 ? T.s[n.i] : -1, d: n.d, dist: n.dist };
     props[kind === 'tree' ? 'trees' : 'rocks'].push(item);
     if (collide && n.i >= 0 && n.dist < halfWidth + 6) {
-      colliders.push({ s: item.s, d: item.d, r: kind === 'tree' ? 0.55 * scale : 0.75 * scale, kind });
+      colliders.push({ s: item.s, d: item.d, r: radius, kind });
     }
     return item;
   };
@@ -354,7 +377,7 @@ n  };
       const i = clamp(Math.round(s / T.ds), 0, m);
       const side = k % 2 === 0 ? 1 : -1;
       // A few sit on the edge of the trail so there is a line to pick.
-      const off = k % 3 === 0 ? halfWidth * (0.45 + random() * 0.5) : halfWidth + 0.6 + random() * 2.6;
+      const off = k % 3 === 0 ? halfWidth + 0.15 + random() * 0.5 : halfWidth + 0.7 + random() * 2.6;
       addProp('rock', T.x[i] - T.tz[i] * side * off, T.z[i] + T.tx[i] * side * off, 0.7 + random() * 0.6, true);
     }
   }

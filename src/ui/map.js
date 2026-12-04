@@ -172,19 +172,35 @@ export function createMap(canvas) {
     ctx.lineTo(a1.x - r, a1.y + r);
     ctx.stroke();
     ctx.restore();
-    label('start', a0.x, a0.y - 20 * unit, { size: 24 * unit });
-    label('finish', a1.x, a1.y - 22 * unit, { size: 24 * unit, color: PENCIL });
+    const behind = P(pts[0]);
+    const ahead = P(pts[Math.min(pts.length - 1, 4)]);
+    const back = { x: behind.x - (ahead.x - behind.x) * 3.2, y: behind.y - (ahead.y - behind.y) * 3.2 };
+    const endA = P(pts[pts.length - 1]);
+    const endB = P(pts[Math.max(0, pts.length - 5)]);
+    const beyond = { x: endA.x + (endA.x - endB.x) * 3.2, y: endA.y + (endA.y - endB.y) * 3.2 };
+    const keep = (p) => ({
+      x: clamp(p.x, box.x + 34 * unit, box.x + box.w - 34 * unit),
+      y: clamp(p.y, box.y + 16 * unit, box.y + box.h - 16 * unit),
+    });
+    label('start', keep(back).x, keep(back).y, { size: 24 * unit });
+    label('finish', keep(beyond).x, keep(beyond).y, { size: 24 * unit, color: PENCIL });
 
-    // Landmarks: a ring on the route, a leader, and the word as written.
+    // Landmarks: a ring on the route, and a red pencil loop around the word
+    // that was read, so the photo keeps its own handwriting.
     const path = pathCache;
-    for (const lm of course.landmarks || []) {
-      if (lm.t > reveal + 0.02) continue;
+    const labelSize = 26 * unit;
+    ctx.font = `${labelSize}px ${HAND}`;
+    course.landmarks.forEach((lm, index) => {
+      if (lm.t > reveal + 0.02) return;
       const alpha = clamp((reveal - lm.t) / 0.06 + 0.35, 0, 1);
       const anchor = path.at(lm.t * path.length);
       const at = P({ x: anchor.x / path.aspect, y: anchor.y });
       const lx = clamp(lm.lx ?? at.x, 0.03, 0.97);
       const ly = clamp(lm.ly ?? at.y, 0.05, 0.95);
       const lp = P({ x: lx, y: ly });
+      const halfW = ctx.measureText(lm.label).width / 2 + 9 * unit;
+      const halfH = labelSize * 0.52;
+      const tilt = -0.07 + ((index * 37) % 5) * 0.03;
       ctx.save();
       ctx.globalAlpha = alpha;
       ctx.strokeStyle = INK;
@@ -194,14 +210,24 @@ export function createMap(canvas) {
       ctx.arc(at.x, at.y, 5.5 * unit, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+      // Leader from the ring to the nearest point of the loop.
+      const dx = lp.x - at.x;
+      const dy = lp.y - at.y;
+      const len = Math.hypot(dx, dy) || 1;
+      ctx.strokeStyle = PENCIL;
+      ctx.lineWidth = 1.6 * unit;
+      ctx.setLineDash([4, 5]);
       ctx.beginPath();
-      ctx.setLineDash([3, 4]);
-      ctx.moveTo(at.x, at.y);
-      ctx.lineTo(lp.x, lp.y);
+      ctx.moveTo(at.x + (dx / len) * 6 * unit, at.y + (dy / len) * 6 * unit);
+      ctx.lineTo(lp.x - (dx / len) * halfH, lp.y - (dy / len) * halfH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.lineWidth = 2.4 * unit;
+      ctx.beginPath();
+      ctx.ellipse(lp.x, lp.y, halfW, halfH, tilt, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
-      label(lm.label, lp.x, lp.y, { size: 26 * unit, alpha });
-    }
+    });
 
     // Moved landmarks: show where they were and where they went.
     if (previous && diff) {
@@ -229,12 +255,14 @@ export function createMap(canvas) {
         ctx.stroke();
         ctx.restore();
         arrowHead({ x: mx, y: my }, b, PENCIL, 10 * unit);
-        label('moved', mx, my - 14 * unit, { size: 22 * unit, color: PENCIL });
+        label('moved', mx + (b.y - a.y) * 0.16, my - (b.x - a.x) * 0.16 - 12 * unit, { size: 22 * unit, color: PENCIL });
       }
       for (const r of diff.ranges || []) {
+        // Write beside the stretch, on the outside of the bend.
         const mid = path.at(((r.fromT + r.toT) / 2) * path.length);
         const at = P({ x: mid.x / path.aspect, y: mid.y });
-        label('wider', at.x + 26 * unit, at.y + 26 * unit, { size: 24 * unit, color: PENCIL });
+        const side = mid.k >= 0 ? -1 : 1;
+        label('more room', at.x - mid.ty * side * 44 * unit, at.y + mid.tx * side * 44 * unit, { size: 24 * unit, color: PENCIL });
       }
     }
   }

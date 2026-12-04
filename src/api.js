@@ -46,8 +46,8 @@ export function getStatus() {
   return request('/api/status', {}, 8000);
 }
 
-export function interpret({ image, aspect }) {
-  return post('/api/interpret', { image, aspect });
+export function interpret({ image, aspect, rotated = false }) {
+  return post('/api/interpret', { image, aspect, rotated });
 }
 
 export function editCourse({ course, instruction }) {

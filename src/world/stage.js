@@ -133,19 +133,19 @@ function terrainMaterial(photo) {
         painted *= 1.0 - slope * 0.42;
 
         float dist = length(vWorld - cameraPosition);
-        float near = 1.0 - smoothstep(60.0, 190.0, dist);
+        float near = 1.0 - smoothstep(45.0, 150.0, dist);
 
         // Loose graphite contours.
-        float ch = vH / 3.2 + (warp - 0.5) * 0.9;
-        float cw = fwidth(ch) * 1.4 + 0.012;
-        float contour = 1.0 - smoothstep(0.03, 0.03 + cw, abs(fract(ch) - 0.5));
-        painted = mix(painted, uInk, contour * 0.2 * near);
+        float ch = vH / 3.6 + (warp - 0.5) * 0.9;
+        float cw = clamp(fwidth(ch), 0.004, 0.05);
+        float contour = 1.0 - smoothstep(0.018, 0.018 + cw, abs(fract(ch) - 0.5));
+        painted = mix(painted, uInk, contour * 0.24 * near);
 
         // Hatching on the hillsides, cross-hatched where it is steep.
         float h1 = dot(vWorld.xz, vec2(0.7071, 0.7071)) * 1.15 + fbm(vWorld.xz * 0.22) * 2.2;
         float h2 = dot(vWorld.xz, vec2(-0.7071, 0.7071)) * 1.15 + fbm(vWorld.xz * 0.22 + 9.0) * 2.2;
-        float w1 = fwidth(h1) * 1.3 + 0.02;
-        float w2 = fwidth(h2) * 1.3 + 0.02;
+        float w1 = clamp(fwidth(h1), 0.01, 0.1);
+        float w2 = clamp(fwidth(h2), 0.01, 0.1);
         float hatchA = (1.0 - smoothstep(0.1, 0.1 + w1, abs(fract(h1) - 0.5))) * smoothstep(0.035, 0.16, slope);
         float hatchB = (1.0 - smoothstep(0.1, 0.1 + w2, abs(fract(h2) - 0.5))) * smoothstep(0.16, 0.34, slope);
         painted = mix(painted, uInk, max(hatchA, hatchB) * 0.3 * near);
@@ -165,6 +165,7 @@ function trailMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: {
       uInk: { value: 0 },
+      uRise: { value: 0 },
       uPencil: { value: col(PALETTE.pencil) },
       uInkColor: { value: col(PALETTE.ink) },
       uDirt: { value: col('#d9c7a2') },
@@ -177,10 +178,12 @@ function trailMaterial() {
       attribute vec3 aCentre;
       attribute vec3 aOffset;
       uniform float uInk;
+      uniform float uRise;
       varying vec2 vUv;
       varying vec3 vWorld;
       void main() {
         vec3 p = aCentre + aOffset * mix(0.16, 1.0, uInk);
+        p.y *= uRise;
         vUv = uv;
         vWorld = p;
         gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
@@ -199,13 +202,13 @@ function trailMaterial() {
       void main() {
         float across = abs(vUv.x - 0.5) * 2.0;
         float grain = vnoise(vWorld.xz * 2.6);
-        float fine = vnoise(vWorld.xz * 9.0);
+        float fine = vnoise(vWorld.xz * 4.5);
         // The traced route: a red pencil line with a little tooth.
-        vec3 pencil = uPencil * (0.82 + 0.3 * grain);
+        vec3 pencil = mix(uPencil, vec3(0.93, 0.9, 0.84), 0.22) * (0.84 + 0.26 * grain);
         pencil = mix(pencil, vec3(0.93, 0.9, 0.84), step(0.86, fine) * 0.35);
         // The trail: packed dirt with an inked edge and a worn line down the middle.
         vec3 dirt = mix(uDirt, uDirt * 0.8, grain);
-        float edge = smoothstep(0.74, 0.93, across + (fine - 0.5) * 0.12);
+        float edge = smoothstep(0.76, 0.98, across + (fine - 0.5) * 0.045);
         vec3 trail = mix(dirt, uInkColor, edge * 0.9);
         trail = mix(trail, uInkColor, (1.0 - smoothstep(0.0, 0.16, across)) * 0.22);
         vec3 outc = mix(pencil, trail, smoothstep(0.15, 0.85, uInk));
@@ -225,17 +228,20 @@ function waterMaterial() {
     uniforms: {
       uTime: { value: 0 },
       uOpacity: { value: 0 },
+      uRise: { value: 0 },
       uSky: { value: col(PALETTE.sky) },
       uFogNear: { value: 140 },
       uFogFar: { value: 420 },
     },
     vertexShader: /* glsl */ `
+      uniform float uRise;
       varying vec2 vUv;
       varying vec3 vWorld;
       void main() {
         vUv = uv;
-        vWorld = position;
-        gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0);
+        vec3 p = vec3(position.x, position.y * uRise, position.z);
+        vWorld = p;
+        gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
       }
     `,
     fragmentShader: /* glsl */ `
@@ -285,11 +291,11 @@ function deskMaterial() {
       ${NOISE_GLSL}
       ${FOG_GLSL}
       void main() {
-        float grain = vnoise(vWorld.xz * 0.9) * 0.5 + vnoise(vWorld.xz * 4.0) * 0.5;
-        vec3 c = uDesk * (0.94 + 0.1 * grain);
+        float grain = vnoise(vWorld.xz * 0.22) * 0.6 + vnoise(vWorld.xz * 0.9) * 0.4;
+        vec3 c = uDesk * (0.965 + 0.06 * grain);
         // The page casts a soft shadow on the desk.
-        vec2 half = uPage * 0.5 + vec2(uMargin);
-        vec2 q = abs(vWorld.xz) - half;
+        vec2 extent = uPage * 0.5 + vec2(uMargin);
+        vec2 q = abs(vWorld.xz) - extent;
         float outside = length(max(q, 0.0));
         c *= 1.0 - 0.22 * (1.0 - smoothstep(0.0, 14.0, outside));
         gl_FragColor = vec4(applyFade(c, vWorld), 1.0);
@@ -557,7 +563,7 @@ export function createStage(canvas) {
         const b = a + 1;
         const d = a + cols;
         const e = d + 1;
-        index.push(a, d, b, b, d, e);
+        index.push(a, b, d, b, e, d);
       }
     }
     const geo = new THREE.BufferGeometry();
@@ -631,15 +637,8 @@ export function createStage(canvas) {
     const place = (list, mesh, outline, kind) => {
       list.forEach((p, i) => {
         const y = w.heightAt(p.x, p.z) - 0.05;
-        const base = new THREE.Matrix4();
-        dummy.position.set(p.x, y, p.z);
-        dummy.rotation.set(0, p.rot, 0);
-        if (kind === 'rock') dummy.scale.set(p.scale * 1.15, p.scale * 0.8, p.scale);
-        else dummy.scale.set(p.scale, p.scale, p.scale);
-        dummy.updateMatrix();
-        base.copy(dummy.matrix);
-        const item = { mesh, outline, index: i, base, delay: 0, order: p.s };
-        popItems.push(item);
+        const scale = kind === 'rock' ? [p.scale * 1.15, p.scale * 0.8, p.scale] : [p.scale, p.scale, p.scale];
+        popItems.push({ mesh, outline, index: i, x: p.x, y, z: p.z, rot: p.rot, scale, delay: 0, order: p.s });
       });
     };
     place(w.props.trees, trees, treesOutline, 'tree');
@@ -680,7 +679,7 @@ export function createStage(canvas) {
         }
       }
       group.add(bridge);
-      popItems.push({ object: bridge, delay: 0.2, order: mid.s, baseScale: 1 });
+      popItems.push({ object: bridge, delay: 0.2, order: mid.s, baseY: bridge.position.y });
     }
 
     for (const j of w.features.jumps) {
@@ -700,7 +699,7 @@ export function createStage(canvas) {
         cloth.rotation.y = Math.atan2(p.tx, p.tz) - Math.PI / 2;
         flag.add(cloth);
         group.add(flag);
-        popItems.push({ object: flag, delay: 0.3, order: j.s, baseScale: 1 });
+        popItems.push({ object: flag, delay: 0.3, order: j.s, baseY: 0 });
       }
     }
 
@@ -721,18 +720,21 @@ export function createStage(canvas) {
       banner.rotation.y = Math.atan2(p.tx, p.tz) + Math.PI;
       g.add(banner);
       group.add(g);
-      popItems.push({ object: g, delay: 0, order: s, baseScale: 1 });
+      popItems.push({ object: g, delay: 0, order: s, baseY: 0 });
       return p;
     };
     gate(0.5, 'START', false);
     const fin = gate(T.length - 0.5, 'FINISH', true);
     // A red pencil cross on the ground at the finish.
+    const cross = new THREE.Group();
     for (const rot of [0.6, -0.6]) {
       const bar = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.05, 0.28), red);
-      bar.position.set(fin.x, fin.y + 0.12, fin.z);
       bar.rotation.y = Math.atan2(fin.tx, fin.tz) + rot;
-      group.add(bar);
+      cross.add(bar);
     }
+    cross.position.set(fin.x, fin.y + 0.12, fin.z);
+    group.add(cross);
+    popItems.push({ object: cross, delay: 0, order: T.length, baseY: cross.position.y });
 
     // Handwritten tags above each landmark, as if pinned to the page.
     const labels = [];
@@ -742,17 +744,17 @@ export function createStage(canvas) {
       const sprite = new THREE.Sprite(
         new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false, opacity: 0 }),
       );
-      const heightM = 1.25;
+      const heightM = 2.3;
       sprite.scale.set(heightM * aspect, heightM, 1);
       const y = Math.max(p.y, w.heightAt(p.x, p.z));
-      sprite.position.set(p.x, y + 4.4, p.z);
+      sprite.position.set(p.x, y + 5.6, p.z);
       sprite.renderOrder = 5;
       group.add(sprite);
-      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 3.7, 4), ink);
-      stem.position.set(p.x, y + 1.85, p.z);
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 4.4, 4), ink);
+      stem.position.set(p.x, y + 2.2, p.z);
       group.add(stem);
       labels.push({ sprite, stem, order: p.s });
-      popItems.push({ object: stem, delay: 0.35, order: p.s, baseScale: 1 });
+      popItems.push({ object: stem, delay: 0.35, order: p.s, baseY: stem.position.y });
     }
 
     // Stagger the pop-in by distance along the trail.
@@ -765,14 +767,15 @@ export function createStage(canvas) {
   function applyPop(p) {
     if (!built) return;
     const dummy = new THREE.Object3D();
+    const rise = state.rise;
     for (const item of built.popItems) {
       const local = Math.min(1, Math.max(0, (p - item.delay) / 0.3));
       // Overshoot a touch so things spring off the page.
       const e = local <= 0 ? 0 : 1 + 0.22 * Math.sin(local * Math.PI) * (1 - local) - Math.pow(1 - local, 3);
       if (item.mesh) {
-        dummy.matrix.copy(item.base);
-        dummy.matrix.decompose(dummy.position, dummy.quaternion, dummy.scale);
-        dummy.scale.multiplyScalar(Math.max(0.0001, e));
+        dummy.position.set(item.x, item.y * rise, item.z);
+        dummy.rotation.set(0, item.rot, 0);
+        dummy.scale.set(item.scale[0] * e, item.scale[1] * e, item.scale[2] * e);
         dummy.updateMatrix();
         item.mesh.setMatrixAt(item.index, dummy.matrix);
         dummy.scale.multiplyScalar(1.09);
@@ -780,6 +783,7 @@ export function createStage(canvas) {
         item.outline.setMatrixAt(item.index, dummy.matrix);
       } else if (item.object) {
         item.object.scale.setScalar(Math.max(0.0001, e));
+        item.object.position.y = item.baseY * rise;
       }
     }
     for (const mesh of [built.trees, built.treesOutline, built.rocks, built.rocksOutline]) {
@@ -823,7 +827,9 @@ export function createStage(canvas) {
     built.terrain.material.uniforms.uRise.value = state.rise;
     built.terrain.material.uniforms.uReveal.value = state.reveal;
     built.trail.material.uniforms.uInk.value = state.ink;
+    built.trail.material.uniforms.uRise.value = state.rise;
     built.water.userData.material.uniforms.uOpacity.value = state.reveal;
+    built.water.userData.material.uniforms.uRise.value = state.rise;
     applyPop(state.pop);
   }
 

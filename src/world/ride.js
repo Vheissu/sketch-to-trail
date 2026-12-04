@@ -22,7 +22,7 @@ export function createRide(world) {
   /** Interpolated trail sample at arc length s (metres). */
   function sample(s, out = {}) {
     const f = clamp(s / T.ds, 0, T.n - 1);
-    const i = Math.floor(f);
+    const i = Math.min(T.n - 2, Math.floor(f));
     const w = f - i;
     let tx = T.tx[i] + (T.tx[i + 1] - T.tx[i]) * w;
     let tz = T.tz[i] + (T.tz[i + 1] - T.tz[i]) * w;
@@ -76,7 +76,7 @@ export function createRide(world) {
 
   function reset() {
     Object.assign(state, {
-      s: 0.5,
+      s: 4,
       d: 0,
       v: 0,
       psi: 0,
@@ -176,16 +176,28 @@ export function createRide(world) {
       }
     }
 
-    // Vertical: stay glued to the ground unless it falls away faster than gravity.
+    // Vertical: stay glued to the ground unless it falls away faster than
+    // gravity can follow. The test looks a few centimetres ahead along the
+    // direction of travel, so small bumps and steps stay on the wheels and
+    // only real lips launch the bike.
     const ground = state.ground;
     if (!state.air) {
       const vyNew = (ground - state.y) / Math.max(dt, 1e-4);
-      if (vyNew < state.vy - 16 * dt && state.v > 3) {
+      state.vy += (clamp(vyNew, -8, 5) - state.vy) * 0.4;
+      const look = 0.05;
+      const cosP = Math.cos(state.psi);
+      const sinP = Math.sin(state.psi);
+      const ahead = world.groundAt(
+        state.x + (here.tx * cosP - here.tz * sinP) * state.v * look,
+        state.z + (here.tz * cosP + here.tx * sinP) * state.v * look,
+        state.d,
+      );
+      const ballistic = state.y + state.vy * look - 0.5 * GRAVITY * look * look;
+      if (state.v > 3 && ahead < ballistic - 0.08) {
         state.air = true;
         state.vy = Math.max(state.vy, 0);
       } else {
         state.y = ground;
-        state.vy = vyNew;
       }
     }
     if (state.air) {
@@ -200,7 +212,7 @@ export function createRide(world) {
         events.push({ type: 'land', impact, airTime: state.airTime });
         state.airTime = 0;
         if (impact > 13.5) crash('Flat landing');
-        else state.v *= 0.95;
+        else if (state.airTime > 0.3) state.v *= 0.96;
         state.crouch = Math.min(1, impact / 9);
       }
     }

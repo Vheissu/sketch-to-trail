@@ -69,6 +69,10 @@ async function handleInterpret(req, res, config) {
   if (!Number.isFinite(aspect) || aspect < 0.3 || aspect > 3.2) {
     return fail(res, 400, 'bad_image', 'That photo has an unusable shape. Try a photo of a single page.');
   }
+  // The browser turns a portrait photo to landscape before sending it, and
+  // says so here, so the traced positions can be turned back.
+  const rotated = body.rotated === true;
+  const modelAspect = rotated ? 1 / aspect : aspect;
   if (!config.live) {
     return fail(
       res,
@@ -80,7 +84,7 @@ async function handleInterpret(req, res, config) {
 
   const hint = typeof body.hint === 'string' ? body.hint.trim().slice(0, 200) : '';
   const userText = [
-    'Trace this sketch. The photo is ' + (aspect >= 1 ? 'landscape' : 'portrait') + ', width/height = ' + aspect.toFixed(3) + '.',
+    'Trace this sketch. The photo is ' + (modelAspect >= 1 ? 'landscape' : 'portrait') + ', width/height = ' + modelAspect.toFixed(3) + '.',
     hint ? `Note from the rider: ${hint}` : '',
   ]
     .filter(Boolean)
@@ -108,20 +112,22 @@ async function handleInterpret(req, res, config) {
     });
   }
 
-  const landmarks = (raw.landmarks || []).map((lm) => ({
-    type: lm.type,
-    label: lm.label,
-    x: lm.x,
-    y: lm.y,
-    lx: Number.isFinite(lm.label_x) ? lm.label_x : lm.x,
-    ly: Number.isFinite(lm.label_y) ? lm.label_y : lm.y,
-  }));
+  // Positions come back in the frame of the image the model saw.
+  const back = (p) => (rotated && p && Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: p.y, y: 1 - p.x } : p);
+  const landmarks = (raw.landmarks || []).map((lm) => {
+    const anchor = back({ x: lm.x, y: lm.y });
+    const word = back({
+      x: Number.isFinite(lm.label_x) ? lm.label_x : lm.x,
+      y: Number.isFinite(lm.label_y) ? lm.label_y : lm.y,
+    });
+    return { type: lm.type, label: lm.label, x: anchor.x, y: anchor.y, lx: word.x, ly: word.y };
+  });
   const normalised = normaliseCourse(
     {
       title: raw.title,
-      route: raw.route,
-      start: raw.start,
-      finish: raw.finish,
+      route: (raw.route || []).map(back),
+      start: back(raw.start),
+      finish: back(raw.finish),
       // x/y is the spot on the trail; lx/ly is where the word is written.
       landmarks,
       notes: raw.notes,

@@ -502,7 +502,9 @@ export function validateCourse(course) {
     if (seen.has(lm.id)) errors.push({ code: 'bad_landmark', message: `Duplicate landmark id "${lm.id}".` });
     seen.add(lm.id);
     if (prevT >= 0 && lm.t - prevT < 0.012) {
-      warnings.push(`Two landmarks (${lm.type}) sit almost on top of each other.`);
+      // A bridge on a creek is meant to share the spot.
+      const pair = [course.landmarks.find((l) => l.t === prevT)?.type, lm.type].sort().join('+');
+      if (pair !== 'bridge+creek') warnings.push(`Two landmarks (${pair.replace('+', ' and ')}) sit almost on top of each other.`);
     }
     prevT = lm.t;
   }
