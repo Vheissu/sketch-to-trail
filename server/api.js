@@ -6,6 +6,9 @@ import { INTERPRET_SCHEMA, INTERPRET_SYSTEM, EDIT_SCHEMA, EDIT_SYSTEM } from './
 import { normaliseCourse, validateCourse, applyOperations, diffCourses, describeCourse } from '../shared/course.js';
 
 const MAX_BODY = 14 * 1024 * 1024;
+// Past this we stop reading and drop the connection; between MAX_BODY and
+// here we drain the rest so the client gets a real 413 instead of a reset.
+const HARD_BODY_LIMIT = 64 * 1024 * 1024;
 const IMAGE_TYPES = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$/;
 
 function send(res, status, body) {
@@ -25,24 +28,34 @@ function fail(res, status, code, message, extra = {}) {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let tooLarge = false;
     const chunks = [];
     req.on('data', (chunk) => {
       size += chunk.length;
       if (size > MAX_BODY) {
+        tooLarge = true;
+        chunks.length = 0;
+      }
+      if (size > HARD_BODY_LIMIT) {
         reject(Object.assign(new Error('The upload is too large.'), { status: 413 }));
         req.destroy();
-        return;
       }
-      chunks.push(chunk);
+      if (!tooLarge) chunks.push(chunk);
     });
     req.on('end', () => {
+      if (tooLarge) {
+        reject(Object.assign(new Error('The upload is too large. Use a photo under 10 MB.'), { status: 413 }));
+        return;
+      }
       try {
         resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
       } catch {
         reject(Object.assign(new Error('The request body was not valid JSON.'), { status: 400 }));
       }
     });
-    req.on('error', reject);
+    req.on('error', (err) => {
+      if (!tooLarge) reject(err);
+    });
   });
 }
 

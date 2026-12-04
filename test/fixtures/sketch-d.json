@@ -1,0 +1,9 @@
+{
+  "name": "sketch-d",
+  "rideable": false,
+  "aspect": 1.4545,
+  "problems": [
+    "There are two separate trails; draw one continuous line from start to finish.",
+    "There is no finish mark."
+  ]
+}

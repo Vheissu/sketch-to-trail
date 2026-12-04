@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Sketch to Trail</title>
+    <meta name="description" content="Draw a mountain bike trail on paper, photograph it, and ride what you drew." />
+    <meta name="theme-color" content="#cdbfa4" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%23f3ead8'/%3E%3Cpath d='M5 25c6-1 5-9 10-10s6 6 12-9' fill='none' stroke='%23c2452f' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app" data-screen="intro">
+      <canvas id="stage" aria-label="The trail in 3D"></canvas>
+      <div id="vignette" aria-hidden="true"></div>
+
+      <section id="intro" class="screen">
+        <div class="page">
+          <div class="binding" aria-hidden="true"></div>
+          <header class="intro-head">
+            <h1>Sketch to Trail</h1>
+            <p class="lede">Draw a trail on paper. Photograph it. Ride what you drew.</p>
+          </header>
+          <div class="intro-body">
+            <div class="intro-actions">
+              <button id="upload-btn" class="btn primary" type="button">Upload a sketch</button>
+              <button id="sample-btn" class="btn" type="button">Try the sample</button>
+              <input id="file" type="file" accept="image/*" hidden />
+              <p id="status-note" class="note" aria-live="polite"></p>
+            </div>
+            <figure class="example">
+              <div class="example-photo">
+                <img id="example-img" alt="A photo of a hand-drawn trail sketch with a start, a finish and labels" />
+                <div id="callouts" class="callouts" aria-hidden="true"></div>
+              </div>
+              <figcaption>
+                A usable sketch: one continuous route, a marked start and finish, and labels like
+                <em>creek</em>, <em>bridge</em> and <em>jump</em>.
+              </figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <section id="map-screen" class="screen" hidden>
+        <div class="map-layout">
+          <div class="map-frame">
+            <canvas id="map" aria-label="The sketch with the traced route and landmarks"></canvas>
+          </div>
+          <aside class="map-side">
+            <h2 id="map-title">Reading the sketch</h2>
+            <p id="map-status" class="status" aria-live="polite"></p>
+            <ol id="ride-order" class="order"></ol>
+            <ul id="map-problems" class="problems" hidden></ul>
+            <div id="map-actions" class="map-actions"></div>
+            <form id="edit-form" class="edit" hidden>
+              <label for="edit-input">What should change?</label>
+              <textarea
+                id="edit-input"
+                rows="3"
+                maxlength="300"
+                placeholder="Move the jump past the creek and give the last hairpin more room."
+              ></textarea>
+              <div class="edit-actions">
+                <button id="edit-apply" class="btn primary" type="submit">Apply</button>
+                <button id="edit-cancel" class="btn" type="button">Back</button>
+              </div>
+            </form>
+          </aside>
+        </div>
+      </section>
+
+      <div id="hud" hidden>
+        <div class="progress" aria-hidden="true">
+          <div class="progress-line">
+            <span id="progress-fill"></span>
+            <span id="progress-ticks"></span>
+            <span id="progress-dot"></span>
+          </div>
+        </div>
+        <div id="timer" class="timer">0.0</div>
+        <button id="restart-btn" class="text-btn" type="button">Restart <kbd>R</kbd></button>
+        <div id="caption" class="caption" aria-live="polite"></div>
+        <p id="controls-hint" class="hint">Left and right to steer. Down to brake. R restarts.</p>
+        <div id="touch" class="touch">
+          <div class="touch-steer">
+            <button type="button" data-action="left" aria-label="Steer left">Left</button>
+            <button type="button" data-action="right" aria-label="Steer right">Right</button>
+          </div>
+          <button type="button" data-action="brake" class="brake" aria-label="Brake">Brake</button>
+        </div>
+      </div>
+
+      <section id="finish" class="panel" hidden aria-live="polite">
+        <h2>Finish</h2>
+        <p id="finish-time"></p>
+        <div class="panel-actions">
+          <button id="again-btn" class="btn primary" type="button">Ride again</button>
+          <button id="edit-btn" class="btn" type="button">Edit the trail</button>
+        </div>
+      </section>
+
+      <div id="toast" class="toast" role="status" hidden></div>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
