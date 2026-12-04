@@ -7,6 +7,9 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { makeNoise } from '../util/noise.js';
 import { createRider } from './rider.js';
 import { createInk } from './ink.js';
+import { NOISE_GLSL, FOG_GLSL, HATCH_GLSL, TEAR_GLSL, PIXEL_RATIO, tearFor, addInkEdges, sketchMaterial, pencil } from './sketch.js';
+import { createSky } from './sky.js';
+import { createDesk } from './desk.js';
 
 THREE.ColorManagement.enabled = false;
 
@@ -24,45 +27,10 @@ export const PALETTE = {
   sienna: '#b5673a',
   wood: '#b58d62',
   rock: '#9a948a',
+  dirt: '#e2cfa8',
+  shadow: '#8d97a8',
+  eraser: '#d79a86',
 };
-
-const NOISE_GLSL = /* glsl */ `
-float hash21(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
-}
-float vnoise(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  float a = hash21(i);
-  float b = hash21(i + vec2(1.0, 0.0));
-  float c = hash21(i + vec2(0.0, 1.0));
-  float d = hash21(i + vec2(1.0, 1.0));
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-float fbm(vec2 p) {
-  float s = 0.0;
-  float a = 0.5;
-  for (int i = 0; i < 4; i++) {
-    s += a * vnoise(p);
-    p = p * 2.03 + 17.1;
-    a *= 0.5;
-  }
-  return s / 0.9375;
-}
-`;
-
-const FOG_GLSL = /* glsl */ `
-uniform float uFogNear;
-uniform float uFogFar;
-uniform vec3 uSky;
-vec3 applyFade(vec3 col, vec3 world) {
-  float d = length(world - cameraPosition);
-  return mix(col, uSky, smoothstep(uFogNear, uFogFar, d) * 0.9);
-}
-`;
 
 const col = (hex) => new THREE.Color(hex);
 
@@ -75,10 +43,15 @@ function terrainMaterial(photo) {
       uPage: { value: new THREE.Vector2(1, 1) },
       uPaper: { value: col(PALETTE.paper) },
       uInk: { value: col(PALETTE.ink) },
+      uGraphite: { value: col(PALETTE.graphite) },
+      uShadow: { value: col(PALETTE.shadow) },
       uSky: { value: col(PALETTE.sky) },
       uFogNear: { value: 260 },
       uFogFar: { value: 900 },
       uLight: { value: new THREE.Vector3(-0.5, 1, 0.35).normalize() },
+      uBounds: { value: new THREE.Vector4(-1, 1, -1, 1) },
+      uTear: { value: new THREE.Vector2(3, 1) },
+      uPx: PIXEL_RATIO,
     },
     vertexShader: /* glsl */ `
       attribute float aHeight;
@@ -101,8 +74,11 @@ function terrainMaterial(photo) {
     fragmentShader: /* glsl */ `
       uniform sampler2D uPhoto;
       uniform float uReveal;
+      uniform vec2 uPage;
       uniform vec3 uPaper;
       uniform vec3 uInk;
+      uniform vec3 uGraphite;
+      uniform vec3 uShadow;
       uniform vec3 uLight;
       varying vec3 vWorld;
       varying vec3 vNormalW;
@@ -110,70 +86,104 @@ function terrainMaterial(photo) {
       varying float vH;
       ${NOISE_GLSL}
       ${FOG_GLSL}
+      ${HATCH_GLSL}
+      ${TEAR_GLSL}
       void main() {
+        // The sheet was torn from a sketchbook: a ragged edge with loose
+        // fibres, the same at every stage of the rise.
+        float torn = tornInside(vWorld.xz);
+        float fibre = vnoise(vWorld.xz * 3.1) * 0.5 + vnoise(vWorld.xz * 11.0) * 0.3;
+        if (torn < fibre * 0.55) discard;
+
         vec2 uv = vPage;
         float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
         vec3 paper = uPaper;
         vec3 photo = mix(paper, texture2D(uPhoto, vec2(uv.x, 1.0 - uv.y)).rgb, inside);
 
-        // Uneven watercolour washes, banded by height with a wandering edge.
+        // How far outside the drawn page this is.
+        vec2 o2 = abs(vWorld.xz) - uPage * 0.5;
+        float over = max(max(o2.x, o2.y), 0.0);
+
+        // Washes banded by height, each with a wandering, hard-dried edge.
         float warp = fbm(vWorld.xz * 0.045 + 3.0);
         float band = vH + (warp - 0.5) * 11.0;
-        float t1 = smoothstep(-5.0, 1.5, band);
-        float t2 = smoothstep(3.0, 9.5, band);
-        vec3 washLow = vec3(0.62, 0.76, 0.52);
-        vec3 washMid = vec3(0.86, 0.79, 0.52);
-        vec3 washHigh = vec3(0.84, 0.63, 0.52);
+        float t1 = smoothstep(-3.2, -1.6, band);
+        float t2 = smoothstep(5.2, 6.8, band);
+        vec3 washLow = vec3(0.56, 0.72, 0.47);
+        vec3 washMid = vec3(0.87, 0.76, 0.45);
+        vec3 washHigh = vec3(0.83, 0.58, 0.45);
         vec3 wash = mix(mix(washLow, washMid, t1), washHigh, t2);
-        // Brush marks: the pigment is thicker in some strokes than others.
+        // Brush marks: some strokes carry more pigment, some lift to paper.
         float strokes = fbm(vec2(vWorld.x * 0.06 + vWorld.z * 0.02, vWorld.z * 0.21) + 11.0);
-        float density = 0.42 + 0.58 * fbm(vWorld.xz * 0.085 + 11.0);
-        vec3 painted = mix(paper, wash, clamp(0.6 * density + 0.26 * strokes, 0.0, 0.86));
-        // Pigment gathers at the edge of each wash.
-        float rim = smoothstep(0.02, 0.1, t1) * (1.0 - smoothstep(0.1, 0.34, t1)) + smoothstep(0.02, 0.1, t2) * (1.0 - smoothstep(0.1, 0.34, t2));
-        painted -= rim * 0.085;
+        float density = fbm(vWorld.xz * 0.085 + 11.0);
+        float dens = smoothstep(0.22, 0.78, density);
+        wash = mix(wash, washMid * vec3(0.96, 1.0, 0.9), (strokes - 0.5) * 0.5);
+        float amount = 0.3 + 0.62 * dens + 0.28 * (strokes - 0.5);
+        vec3 painted = mix(paper, wash, clamp(amount, 0.08, 0.95));
+        // Pigment dries darker where a wash stops.
+        float pool = 1.0 - smoothstep(0.0, 0.05, abs(density - 0.42));
+        float rim = smoothstep(0.0, 0.2, t1) * (1.0 - smoothstep(0.2, 0.6, t1)) + smoothstep(0.0, 0.2, t2) * (1.0 - smoothstep(0.2, 0.6, t2));
+        painted *= 1.0 - (pool * 0.06 + rim * 0.1);
+        // The paint gives out before the edge of the sheet.
+        float S = uPage.y;
+        float reach = over + (warp - 0.5) * 0.14 * S;
+        float fade = 1.0 - smoothstep(0.11 * S, 0.125 * S, reach);
+        float fadeRim = smoothstep(0.09 * S, 0.12 * S, reach) * fade;
+        painted = mix(paper, painted * (1.0 - fadeRim * 0.12), fade);
 
-        // Three tones of light, cut hard like a poster.
+        // Light in three tones; the shadow is a cooler glaze laid over the
+        // wash, not a darker version of it.
         vec3 N = normalize(vNormalW);
         float ndl = dot(N, uLight);
-        float lit = smoothstep(0.38, 0.92, ndl);
+        float lit = smoothstep(0.38, 0.92, ndl + (warp - 0.5) * 0.12);
         float tone = mix(lit, floor(lit * 3.0 + 0.5) / 3.0, 0.85);
-        // Shadow is a thinner wash of the same pigment, not a darker one, so
-        // the hills stay the colour of the paper they are painted on.
-        painted = mix(paper, painted, mix(0.72, 1.0, tone));
+        painted *= mix(vec3(1.0), mix(vec3(1.0), uShadow, 0.55 * fade + 0.15), 1.0 - tone);
 
         float dist = length(vWorld - cameraPosition);
-        float near = 1.0 - smoothstep(150.0, 380.0, dist);
+        float near = 1.0 - smoothstep(180.0, 440.0, dist);
 
-        // Loose graphite contours, a couple of pixels wide at any distance,
-        // dropped where the slope is too steep to resolve them.
+        // Graphite contours every two metres, heavier every ten, pressed
+        // unevenly and lifted now and then.
         float ch = vH / 2.0 + (warp - 0.5) * 0.8;
-        float cfw = fwidth(ch);
-        float cw = clamp(cfw, 0.002, 0.08);
-        float contour = (1.0 - smoothstep(cw * 0.5, cw * 1.5, abs(fract(ch) - 0.5))) * (1.0 - smoothstep(0.14, 0.34, cfw));
-        painted = mix(painted, uInk, contour * 0.5 * near);
+        float cfw = max(fwidth(ch), 1e-4);
+        float cpx = cfw * uPx;
+        float cd = abs(fract(ch + 0.5) - 0.5);
+        float idx = floor(ch + 0.5);
+        float major = 1.0 - step(0.5, mod(idx + 1000.0, 5.0));
+        float cw = mix(1.15, 1.9, major);
+        float contour = 1.0 - smoothstep(cpx * cw * 0.5, cpx * (cw * 0.5 + 1.0), cd);
+        contour *= 1.0 - smoothstep(0.12, 0.3, cfw);
+        contour *= 0.55 + 0.45 * vnoise(vWorld.xz * 0.12 + idx * 1.7);
+        contour *= smoothstep(0.1, 0.2, vnoise(vWorld.xz * 0.05 + idx * 3.1));
+        // On steep ground keep only the ten-metre lines, so contours and
+        // hatching do not knit into a grid.
+        contour *= mix(1.0, major, smoothstep(0.18, 0.4, 1.0 - normalize(vNormalW).y));
+        float contourFade = 1.0 - smoothstep(0.08 * S, 0.12 * S, reach);
+        painted = mix(painted, uInk, contour * mix(0.55, 0.78, major) * near * contourFade);
 
-        // Hatching where the light is off the surface, cross-hatched where it
-        // is darkest or the hill is steep. The lines keep a pencil width at
-        // any distance.
+        // Hatching on the side away from the light and on steep ground.
+        // The second direction sits at sixty degrees and only comes in where
+        // it is darkest. Spacing stays a pencil apart at any distance and
+        // the strokes give out into the distance.
         float slope = 1.0 - N.y;
-        float need = max(1.0 - tone, smoothstep(0.1, 0.42, slope));
-        float h1 = dot(vWorld.xz, vec2(0.7071, 0.7071)) * 1.5 + fbm(vWorld.xz * 0.2) * 2.4;
-        float h2 = dot(vWorld.xz, vec2(-0.7071, 0.7071)) * 1.5 + fbm(vWorld.xz * 0.2 + 9.0) * 2.4;
-        float f1 = fwidth(h1);
-        float f2 = fwidth(h2);
-        float w1 = clamp(f1, 0.01, 0.5);
-        float w2 = clamp(f2, 0.01, 0.5);
-        // Lines thinner than a pixel are dropped rather than left to shimmer.
-        float hatchA = (1.0 - smoothstep(0.08, 0.08 + w1, abs(fract(h1) - 0.5))) * smoothstep(0.22, 0.5, need) * (1.0 - smoothstep(0.18, 0.42, f1));
-        float hatchB = (1.0 - smoothstep(0.08, 0.08 + w2, abs(fract(h2) - 0.5))) * smoothstep(0.55, 0.85, need) * (1.0 - smoothstep(0.18, 0.42, f2));
-        painted = mix(painted, uInk, max(hatchA, hatchB) * 0.26 * near);
+        float need = max(1.0 - tone, smoothstep(0.14, 0.5, slope));
+        vec2 dA = vec2(0.7071, 0.7071);
+        vec2 dB = vec2(-0.2588, 0.9659);
+        float cA = dot(vWorld.xz, dA) * 1.3 + (warp - 0.5) * 3.0;
+        float cB = dot(vWorld.xz, dB) * 1.3 + (warp - 0.5) * 2.0;
+        float hA = hatchLines(cA, dot(vWorld.xz, vec2(-dA.y, dA.x)) * 1.3, 7.0, 1.1, 3.0, 0.0);
+        float hB = hatchLines(cB, dot(vWorld.xz, vec2(-dB.y, dB.x)) * 1.3, 8.0, 1.0, 2.6, 5.0);
+        float hatchNear = 1.0 - smoothstep(110.0, 260.0, dist);
+        float hatch = hA * smoothstep(0.25, 0.5, need) * 0.42 + hB * smoothstep(0.55, 0.8, 1.0 - tone) * 0.3;
+        painted = mix(painted, uGraphite * 0.7, hatch * hatchNear * contourFade);
 
         vec3 outc = mix(photo, painted, uReveal);
         // A faint ruled edge where the photo sits on the page.
         float edge = min(min(uv.x, 1.0 - uv.x) * 1.0, min(uv.y, 1.0 - uv.y));
         float rule = (1.0 - smoothstep(0.0, 0.004, edge)) * inside;
         outc = mix(outc, uInk, rule * 0.25 * (1.0 - uReveal));
+        // The torn fibres are whiter than the face of the sheet.
+        outc = mix(outc, min(vec3(1.0), uPaper * 1.05), (1.0 - smoothstep(0.0, 0.9, torn - fibre * 0.55)) * 0.7);
         gl_FragColor = vec4(applyFade(outc, vWorld), 1.0);
       }
     `,
@@ -182,12 +192,20 @@ function terrainMaterial(photo) {
 
 function trailMaterial() {
   return new THREE.ShaderMaterial({
+    // Blended over the hills so the wash can feather out at its edge rather
+    // than stopping at a hard slab boundary.
+    transparent: true,
+    depthWrite: false,
     uniforms: {
       uInk: { value: 0 },
       uRise: { value: 0 },
+      uLength: { value: 300 },
       uPencil: { value: col(PALETTE.pencil) },
       uInkColor: { value: col(PALETTE.ink) },
-      uDirt: { value: col('#d9c7a2') },
+      uGraphite: { value: col(PALETTE.graphite) },
+      uPaper: { value: col(PALETTE.paper) },
+      uDirt: { value: col(PALETTE.dirt) },
+      uPx: PIXEL_RATIO,
       uSky: { value: col(PALETTE.sky) },
       uFogNear: { value: 260 },
       uFogFar: { value: 900 },
@@ -213,33 +231,55 @@ function trailMaterial() {
     `,
     fragmentShader: /* glsl */ `
       uniform float uInk;
-      uniform float uProgress;
+      uniform float uLength;
       uniform vec3 uPencil;
       uniform vec3 uInkColor;
+      uniform vec3 uGraphite;
+      uniform vec3 uPaper;
       uniform vec3 uDirt;
+      uniform float uPx;
       varying vec2 vUv;
       varying vec3 vWorld;
       ${NOISE_GLSL}
       ${FOG_GLSL}
       void main() {
-        float across = abs(vUv.x - 0.5) * 2.0;
+        float side = vUv.x - 0.5;
+        float across = abs(side) * 2.0;
+        float along = vUv.y * uLength;
         float grain = vnoise(vWorld.xz * 2.6);
         float fine = vnoise(vWorld.xz * 7.5);
+        float px = clamp(fwidth(across) * uPx, 0.003, 0.25);
+
         // The traced route: a red pencil line with a little tooth.
-        vec3 pencil = mix(uPencil, vec3(0.93, 0.9, 0.84), 0.22) * (0.84 + 0.26 * grain);
-        pencil = mix(pencil, vec3(0.93, 0.9, 0.84), step(0.86, fine) * 0.35);
-        // The trail: stippled dirt between two pencil lines, with a ghost of
-        // the red route still showing down the middle.
-        vec3 dirt = mix(uDirt, uDirt * 0.82, grain);
-        dirt = mix(dirt, uInkColor, step(0.86, fine) * 0.14);
-        float wob = (vnoise(vWorld.xz * 1.9) - 0.5) * 0.07 + (fine - 0.5) * 0.03;
-        float px = clamp(fwidth(across), 0.004, 0.2);
-        float edge = 1.0 - smoothstep(px * 0.8, px * 1.9, abs(across + wob - 0.9));
-        float inner = (1.0 - smoothstep(px, px * 2.2, abs(across + wob - 0.8))) * 0.22;
-        vec3 trail = mix(dirt, uInkColor, max(edge, inner));
-        trail = mix(trail, uPencil, (1.0 - smoothstep(0.0, 0.07, across)) * 0.2);
-        vec3 outc = mix(pencil, trail, smoothstep(0.15, 0.85, uInk));
-        gl_FragColor = vec4(applyFade(outc, vWorld), 1.0);
+        vec3 pencilCol = mix(uPencil, uPaper, 0.22) * (0.84 + 0.26 * grain);
+        pencilCol = mix(pencilCol, uPaper, step(0.86, fine) * 0.35);
+
+        // The trail is paper the painter left bare, with a thin dry-brush
+        // wash of dirt dragged along it.
+        float drag = vnoise(vec2(across * 7.0 + sign(side) * 3.0, along * 0.18));
+        float dirtAmt = 0.42 + 0.3 * drag + 0.12 * (grain - 0.5);
+        vec3 trail = mix(uPaper, uDirt, dirtAmt);
+        // Two faint tyre lines worn into it.
+        float rut = 1.0 - smoothstep(px, px + 0.04, abs(across - 0.3));
+        trail = mix(trail, uDirt * 0.88, rut * 0.14 * (0.6 + 0.4 * vnoise(vec2(side * 9.0, along * 0.4))));
+        // Crisp graphite edges: thin, light, with only a slow wander so they
+        // run straight at speed.
+        float wob = (vnoise(vec2(along * 0.07, sign(side) * 5.0)) - 0.5) * 0.05;
+        float ed = abs(across + wob - 0.84);
+        float edge = 1.0 - smoothstep(px * 0.55, px * 1.5, ed);
+        edge *= 0.62 + 0.25 * vnoise(vec2(along * 0.6, sign(side) * 11.0));
+        trail = mix(trail, uGraphite * 0.8, edge);
+        // The red route still showing faintly down the middle.
+        float rw = (vnoise(vec2(along * 0.05, 2.0)) - 0.5) * 0.04;
+        float route = 1.0 - smoothstep(px * 0.6, px * 0.6 + 0.03, abs(side * 2.0 + rw));
+        trail = mix(trail, uPencil, route * 0.34 * (0.7 + 0.3 * grain));
+
+        // Beyond the edge lines the dirt wash feathers into the hills.
+        float feather = 1.0 - smoothstep(0.86, 0.92, across + (drag - 0.5) * 0.08);
+        float t = smoothstep(0.15, 0.85, uInk);
+        vec3 outc = mix(pencilCol, trail, t);
+        float a = mix(1.0, max(feather, edge), t);
+        gl_FragColor = vec4(applyFade(outc, vWorld), a);
       }
     `,
     polygonOffset: true,
@@ -256,16 +296,25 @@ function waterMaterial() {
       uTime: { value: 0 },
       uOpacity: { value: 0 },
       uRise: { value: 0 },
+      uHeights: { value: null },
+      uGrid: { value: new THREE.Vector4(0, 0, 1, 1) },
       uSky: { value: col(PALETTE.sky) },
+      uPaper: { value: col(PALETTE.paper) },
+      uCreek: { value: col(PALETTE.creek) },
       uFogNear: { value: 260 },
       uFogFar: { value: 900 },
     },
     vertexShader: /* glsl */ `
+      attribute float aAlong;
       uniform float uRise;
       varying vec2 vUv;
       varying vec3 vWorld;
+      varying float vAlong;
+      varying float vLevel;
       void main() {
         vUv = uv;
+        vAlong = aAlong;
+        vLevel = position.y;
         vec3 p = vec3(position.x, position.y * uRise, position.z);
         vWorld = p;
         gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
@@ -274,63 +323,40 @@ function waterMaterial() {
     fragmentShader: /* glsl */ `
       uniform float uTime;
       uniform float uOpacity;
+      uniform sampler2D uHeights;
+      uniform vec4 uGrid;
+      uniform vec3 uPaper;
+      uniform vec3 uCreek;
       varying vec2 vUv;
       varying vec3 vWorld;
+      varying float vAlong;
+      varying float vLevel;
       ${NOISE_GLSL}
       ${FOG_GLSL}
       void main() {
         float across = abs(vUv.x - 0.5) * 2.0;
-        float n = fbm(vWorld.xz * 0.3 + vec2(uTime * 0.06, 0.0));
-        float edge = 1.0 - smoothstep(0.5 + 0.3 * n, 1.0, across);
-        vec3 blue = mix(vec3(0.42, 0.62, 0.74), vec3(0.26, 0.46, 0.62), n);
-        float ripple = smoothstep(0.62, 0.78, fbm(vWorld.xz * 1.3 + vec2(uTime * 0.25, uTime * 0.1)));
-        blue = mix(blue, vec3(0.94, 0.96, 0.97), ripple * 0.55);
-        float rim = smoothstep(0.3, 0.55, across) * edge;
-        blue = mix(blue, vec3(0.17, 0.33, 0.47), rim * 0.4);
-        gl_FragColor = vec4(applyFade(blue, vWorld), edge * 0.84 * uOpacity);
-      }
-    `,
-  });
-}
-
-function deskMaterial() {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uDesk: { value: col(PALETTE.desk) },
-      uSky: { value: col(PALETTE.sky) },
-      uFogNear: { value: 140 },
-      uFogFar: { value: 700 },
-      uPage: { value: new THREE.Vector2(1, 1) },
-      uMargin: { value: 1 },
-    },
-    vertexShader: /* glsl */ `
-      varying vec3 vWorld;
-      void main() {
-        // The desk lies flat in the world, so the mesh transform matters.
-        vec4 world = modelMatrix * vec4(position, 1.0);
-        vWorld = world.xyz;
-        gl_Position = projectionMatrix * viewMatrix * world;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform vec3 uDesk;
-      uniform vec2 uPage;
-      uniform float uMargin;
-      varying vec3 vWorld;
-      ${NOISE_GLSL}
-      ${FOG_GLSL}
-      void main() {
-        // The hills dip below the desk in creek beds, so the desk is cut away
-        // under the page; otherwise it shows through as a slab of board.
-        if (abs(vWorld.x) < uPage.x * 0.5 && abs(vWorld.z) < uPage.y * 0.5) discard;
-        float grain = vnoise(vWorld.xz * 0.11) * 0.7 + vnoise(vWorld.xz * 0.45) * 0.3;
-        vec3 c = uDesk * (0.97 + 0.05 * grain);
-        // The page casts a soft shadow on the desk.
-        vec2 extent = uPage * 0.5 + vec2(uMargin);
-        vec2 q = abs(vWorld.xz) - extent;
-        float outside = length(max(q, 0.0));
-        c *= 1.0 - 0.22 * (1.0 - smoothstep(0.0, 14.0, outside));
-        gl_FragColor = vec4(applyFade(c, vWorld), 1.0);
+        // How deep the water is over the ground here, so the wash thins out
+        // at the shore instead of cutting a hard line into the bank.
+        float ground = texture2D(uHeights, (vWorld.xz - uGrid.xy) * uGrid.zw).r;
+        float depth = vLevel - ground;
+        float n = fbm(vWorld.xz * 0.22 + vec2(uTime * 0.05, 0.0));
+        float shore = smoothstep(0.0, 0.45, depth + (n - 0.5) * 0.35);
+        // Soft, uneven ends and sides, so a short reach of water reads as a
+        // dropped-in wash rather than a laid tile.
+        float side = 1.0 - smoothstep(0.4 + 0.3 * n, 1.0, across);
+        float ends = smoothstep(0.0, 0.32, vUv.y + (n - 0.5) * 0.2) * smoothstep(0.0, 0.32, 1.0 - vUv.y + (n - 0.5) * 0.2);
+        float a = shore * side * ends;
+        // A blue wash, deeper in the channel, pooled darker where it dried.
+        vec3 pale = mix(uPaper, uCreek, 0.55);
+        vec3 deep = uCreek * 0.86;
+        vec3 blue = mix(pale, deep, clamp(smoothstep(0.1, 1.1, depth) * 0.8 + (n - 0.5) * 0.5, 0.0, 1.0));
+        float pool = smoothstep(0.15, 0.4, a) * (1.0 - smoothstep(0.45, 0.8, a));
+        blue *= 1.0 - pool * 0.16;
+        // Paper left white in thin streaks along the flow.
+        float flow = vnoise(vec2(across * 3.0 + n * 1.5, vAlong * 0.22 - uTime * 0.7));
+        float streak = smoothstep(0.74, 0.77, flow) * (1.0 - smoothstep(0.77, 0.81, flow));
+        blue = mix(blue, uPaper, streak * 0.75 * smoothstep(0.3, 0.8, a));
+        gl_FragColor = vec4(applyFade(blue, vWorld), a * 0.88 * uOpacity);
       }
     `,
   });
@@ -464,16 +490,8 @@ function rockGeometry(seed) {
     pos.setXYZ(i, pos.getX(i) * k, Math.max(-0.25, pos.getY(i) * k * 0.8), pos.getZ(i) * k);
   }
   geo.computeVertexNormals();
-  return geo;
-}
-
-/** Three flat tones, so lit surfaces read as poster colour rather than plastic. */
-function toonRamp() {
-  const ramp = new THREE.DataTexture(new Uint8Array([105, 190, 255]), 3, 1, THREE.RedFormat);
-  ramp.minFilter = THREE.NearestFilter;
-  ramp.magFilter = THREE.NearestFilter;
-  ramp.needsUpdate = true;
-  return ramp;
+  // Ink only the sharper breaks, so the rock reads as drawn, not wireframed.
+  return addInkEdges(geo, 30);
 }
 
 function arrowTexture() {
@@ -492,74 +510,223 @@ function arrowTexture() {
   });
 }
 
+/** A dab of dust: a pale wash with a light, broken pencil edge. */
 function puffTexture() {
-  return canvasTexture(128, 128, (ctx, w, h) => {
-    ctx.fillStyle = 'rgba(246, 239, 224, 0.92)';
-    ctx.strokeStyle = 'rgba(42, 38, 34, 0.75)';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    for (let i = 0; i <= 14; i++) {
-      const a = (i / 14) * Math.PI * 2;
-      const r = w * 0.36 * (1 + 0.16 * Math.sin(a * 3.1));
-      const x = w / 2 + Math.cos(a) * r;
-      const y = h / 2 + Math.sin(a) * r * 0.8;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+  const { random } = makeNoise(31);
+  const tex = canvasTexture(256, 256, (ctx, w, h) => {
+    const pts = [];
+    for (let i = 0; i <= 28; i++) {
+      const a = (i / 28) * Math.PI * 2;
+      const r = w * 0.34 * (1 + 0.14 * Math.sin(a * 3.1) + 0.06 * Math.sin(a * 7.3));
+      pts.push([w / 2 + Math.cos(a) * r, h / 2 + Math.sin(a) * r * 0.78]);
     }
+    const g = ctx.createRadialGradient(w / 2, h / 2, 8, w / 2, h / 2, w * 0.4);
+    g.addColorStop(0, 'rgba(240, 228, 204, 0.85)');
+    g.addColorStop(1, 'rgba(226, 207, 168, 0.55)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
     ctx.closePath();
     ctx.fill();
-    ctx.stroke();
+    ctx.lineCap = 'round';
+    pencil(ctx, pts, random, { width: 3, alpha: 0.4, passes: 1, jitter: 2, lift: 1.2, rgb: '42, 38, 34' });
+  });
+  tex.premultiplyAlpha = true;
+  return tex;
+}
+
+/** A scribbled graphite line across the trail, for the start. */
+function startLineTexture() {
+  const { random } = makeNoise(77);
+  return canvasTexture(512, 128, (ctx, w, h) => {
+    ctx.lineCap = 'round';
+    for (const y of [h * 0.38, h * 0.62]) {
+      const pts = [];
+      for (let i = 0; i <= 24; i++) pts.push([12 + ((w - 24) * i) / 24, y + Math.sin(i * 0.9) * 2]);
+      pencil(ctx, pts, random, { width: 7, alpha: 0.85, passes: 2, jitter: 2.5, lift: 0, rgb: '42, 38, 34' });
+    }
   });
 }
 
-/** A watercolour sky with a few pencil clouds, painted once. */
-function skyTexture() {
-  const { random } = makeNoise(4242);
-  return canvasTexture(1024, 512, (ctx, w, h) => {
-    const g = ctx.createLinearGradient(0, 0, 0, h);
-    g.addColorStop(0, '#b9cfd6');
-    g.addColorStop(0.45, '#d9e0d6');
-    g.addColorStop(0.8, '#ece3cf');
-    g.addColorStop(1, '#e8dec8');
+/** A red pencil cross, for the finish. */
+function crossTexture() {
+  const { random } = makeNoise(91);
+  return canvasTexture(256, 256, (ctx, w, h) => {
+    ctx.lineCap = 'round';
+    const line = (x0, y0, x1, y1) => {
+      const pts = [];
+      for (let i = 0; i <= 12; i++) pts.push([x0 + ((x1 - x0) * i) / 12, y0 + ((y1 - y0) * i) / 12]);
+      pencil(ctx, pts, random, { width: 16, alpha: 0.9, passes: 3, jitter: 4, lift: 0, rgb: '194, 69, 47' });
+    };
+    line(w * 0.14, h * 0.12, w * 0.86, h * 0.88);
+    line(w * 0.86, h * 0.1, w * 0.16, h * 0.9);
+  });
+}
+
+/** A hatched pencil shadow for under the rider. */
+function shadowTexture() {
+  const { random } = makeNoise(5);
+  return canvasTexture(128, 128, (ctx, w, h) => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(w / 2, h / 2, w * 0.46, h * 0.4, 0, 0, Math.PI * 2);
+    ctx.clip();
+    const g = ctx.createRadialGradient(w / 2, h / 2, 4, w / 2, h / 2, w * 0.46);
+    g.addColorStop(0, 'rgba(42,38,34,0.22)');
+    g.addColorStop(1, 'rgba(42,38,34,0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, w, h);
-    // Blotches so the wash is not one flat tone.
-    for (let i = 0; i < 40; i++) {
-      const x = random() * w;
-      const y = random() * h * 0.8;
-      const r = 60 + random() * 160;
-      const b = ctx.createRadialGradient(x, y, 0, x, y, r);
-      b.addColorStop(0, random() > 0.5 ? 'rgba(255,252,244,0.22)' : 'rgba(140,170,190,0.16)');
-      b.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = b;
-      ctx.fillRect(x - r, y - r, r * 2, r * 2);
-    }
-    // Clouds: a paper-white body with a graphite edge.
-    for (let i = 0; i < 4; i++) {
-      const x = 60 + random() * (w - 260);
-      const y = 40 + random() * (h * 0.42);
-      const s = 0.5 + random() * 0.6;
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.scale(s, s);
+    ctx.lineCap = 'round';
+    for (let i = -8; i < 20; i++) {
+      const x = i * 7 + (random() - 0.5) * 2;
+      const d = Math.abs(x + 30 - w / 2) / (w / 2);
+      ctx.strokeStyle = `rgba(42,38,34,${0.36 * (1 - d * 0.7)})`;
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      for (let k = 0; k <= 20; k++) {
-        const a = (k / 20) * Math.PI * 2;
-        const r = 46 * (1 + 0.28 * Math.sin(a * 2.0 + i));
-        const px = Math.cos(a) * r * 1.9;
-        const py = Math.sin(a) * r * 0.62;
-        if (k === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(250, 246, 236, 0.85)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(96, 90, 82, 0.5)';
-      ctx.lineWidth = 2.5;
+      ctx.moveTo(x, h);
+      ctx.lineTo(x + h * 0.7, 0);
       ctx.stroke();
-      ctx.restore();
     }
+    ctx.restore();
   });
+}
+
+/**
+ * A gate drawn on a card: two rough stakes and a cloth banner tied between
+ * them. The card stands across the trail; y = 0 is trail height and the
+ * stakes run on down so uneven ground just swallows their feet.
+ */
+function gateTexture(text, finish, { width, top, below }) {
+  const { random } = makeNoise(finish ? 515 : 313);
+  const W = 1024;
+  const k = W / width;
+  const H = Math.round((top + below) * k);
+  const Y = (m) => (top - m) * k;
+  const X = (m) => (m + width / 2) * k;
+  const tex = canvasTexture(W, H, (ctx) => {
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const span = width / 2 - 0.6;
+    const postTop = 3.45;
+    const bannerTop = 3.3;
+    const bannerBottom = 2.3;
+    // Stakes.
+    for (const side of [-1, 1]) {
+      const cx = side * span;
+      const lean = side * 0.03;
+      const half = 0.11;
+      const x0 = X(cx - half);
+      const x1 = X(cx + half);
+      const yt = Y(postTop);
+      const yb = Y(-below);
+      ctx.fillStyle = finish ? '#f6efe0' : 'rgba(181, 141, 98, 0.85)';
+      ctx.beginPath();
+      ctx.moveTo(x0 + lean * k, yt + 6);
+      ctx.lineTo(x1 + lean * k, yt);
+      ctx.lineTo(x1, yb);
+      ctx.lineTo(x0, yb);
+      ctx.closePath();
+      ctx.fill();
+      if (finish) {
+        // Coloured in with a red pencil, a few loose diagonal strokes at a time.
+        ctx.save();
+        ctx.clip();
+        for (let y = yt - 20; y < yb; y += 7) {
+          ctx.strokeStyle = `rgba(194, 69, 47, ${0.55 + random() * 0.35})`;
+          ctx.lineWidth = 5;
+          ctx.beginPath();
+          ctx.moveTo(x0 - 6, y + 14 + (random() - 0.5) * 4);
+          ctx.lineTo(x1 + 6, y - 2 + (random() - 0.5) * 4);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      // Hatching down the shaded side.
+      for (let y = yt + 10; y < yb; y += 9) {
+        ctx.strokeStyle = `rgba(42, 38, 34, ${0.35 + random() * 0.2})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(x1 - (x1 - x0) * 0.42, y + 6);
+        ctx.lineTo(x1 - 2, y - 4);
+        ctx.stroke();
+      }
+      const edgePts = (x, lean2) => {
+        const pts = [];
+        for (let i = 0; i <= 18; i++) {
+          const t = i / 18;
+          pts.push([x + lean2 * (1 - t), yt + (yb - yt) * t]);
+        }
+        return pts;
+      };
+      pencil(ctx, edgePts(x0, lean * k), random, { width: 4, alpha: 0.9, passes: 2, jitter: 2, lift: 0, rgb: '42, 38, 34' });
+      pencil(ctx, edgePts(x1, lean * k), random, { width: 4, alpha: 0.9, passes: 2, jitter: 2, lift: 0, rgb: '42, 38, 34' });
+      pencil(ctx, [[x0 + lean * k, yt + 6], [x1 + lean * k, yt]], random, { width: 4, alpha: 0.9, passes: 1, jitter: 1, lift: 0, rgb: '42, 38, 34' });
+    }
+    // Banner: a strip of cloth with a sag, tied at each corner.
+    const bl = X(-span + 0.16);
+    const br = X(span - 0.16);
+    const sag = 0.1 * k;
+    const topPts = [];
+    const botPts = [];
+    for (let i = 0; i <= 24; i++) {
+      const t = i / 24;
+      const x = bl + (br - bl) * t;
+      const s = Math.sin(t * Math.PI);
+      topPts.push([x, Y(bannerTop) + s * sag * 0.6]);
+      botPts.push([x, Y(bannerBottom) + s * sag + Math.sin(t * 31) * 1.5]);
+    }
+    ctx.fillStyle = '#f8f2e4';
+    ctx.beginPath();
+    topPts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+    for (let i = botPts.length - 1; i >= 0; i--) ctx.lineTo(botPts[i][0], botPts[i][1]);
+    ctx.closePath();
+    ctx.fill();
+    ctx.save();
+    ctx.clip();
+    // A light wash on the cloth and hatching in its folds.
+    ctx.fillStyle = finish ? 'rgba(194, 69, 47, 0.12)' : 'rgba(201, 162, 75, 0.16)';
+    ctx.fillRect(bl, Y(bannerTop) - 10, br - bl, (bannerTop - bannerBottom) * k + 30);
+    for (const fx of [0.12, 0.88]) {
+      for (let i = 0; i < 6; i++) {
+        const x = bl + (br - bl) * fx + (i - 3) * 6;
+        ctx.strokeStyle = 'rgba(42, 38, 34, 0.25)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(x, Y(bannerTop) + 8);
+        ctx.lineTo(x + 10, Y(bannerBottom) - 4);
+        ctx.stroke();
+      }
+    }
+    if (finish) {
+      // A chequered hem.
+      const sq = 0.13 * k;
+      for (let i = 0; bl + i * sq < br; i++) {
+        if (i % 2) continue;
+        ctx.fillStyle = 'rgba(42, 38, 34, 0.75)';
+        ctx.fillRect(bl + i * sq, Y(bannerTop) + 2, sq, sq * 0.8);
+      }
+    }
+    ctx.restore();
+    pencil(ctx, topPts, random, { width: 4, alpha: 0.9, passes: 2, jitter: 1.6, lift: 0, rgb: '42, 38, 34' });
+    pencil(ctx, botPts, random, { width: 4, alpha: 0.9, passes: 2, jitter: 1.6, lift: 0.2, rgb: '42, 38, 34' });
+    pencil(ctx, [topPts[0], botPts[0]], random, { width: 4, alpha: 0.9, passes: 2, jitter: 1.2, lift: 0, rgb: '42, 38, 34' });
+    pencil(ctx, [topPts[24], botPts[24]], random, { width: 4, alpha: 0.9, passes: 2, jitter: 1.2, lift: 0, rgb: '42, 38, 34' });
+    // Ties round the stakes.
+    for (const [x, y] of [topPts[0], botPts[0], topPts[24], botPts[24]]) {
+      const dir = x < W / 2 ? -1 : 1;
+      for (let i = 0; i < 2; i++) {
+        pencil(ctx, [[x, y - 4 + i * 7], [x + dir * 0.2 * k, y - 8 + i * 7]], random, { width: 3, alpha: 0.8, passes: 1, jitter: 1, lift: 0, rgb: '42, 38, 34' });
+      }
+    }
+    // The word, by hand.
+    const size = Math.round((bannerTop - bannerBottom) * k * 0.78);
+    ctx.font = `${size}px "Reenie Beanie", "Kalam", cursive`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = finish ? PALETTE.pencil : PALETTE.ink;
+    ctx.fillText(text, W / 2, Y((bannerTop + bannerBottom) / 2) + sag * 0.6);
+  });
+  return { texture: tex, height: H / k };
 }
 
 export function createStage(canvas) {
@@ -567,9 +734,12 @@ export function createStage(canvas) {
   renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
   renderer.setPixelRatio(pixelRatio);
+  PIXEL_RATIO.value = pixelRatio;
 
   const scene = new THREE.Scene();
-  scene.background = skyTexture();
+  scene.background = col(PALETTE.sky);
+  const sky = createSky({ horizon: PALETTE.sky });
+  scene.add(sky.group);
   const camera = new THREE.PerspectiveCamera(42, 1, 0.3, 1200);
   const look = new THREE.Vector3();
   scene.add(new THREE.HemisphereLight(0xfff6e6, 0x8d7f68, 2.1));
@@ -580,11 +750,8 @@ export function createStage(canvas) {
   const root = new THREE.Group();
   scene.add(root);
 
-  const deskMat = deskMaterial();
-  const desk = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000), deskMat);
-  desk.rotation.x = -Math.PI / 2;
-  desk.position.y = -0.35;
-  scene.add(desk);
+  const desk = createDesk(PALETTE);
+  scene.add(desk.group);
 
   const rider = createRider();
   scene.add(rider.group);
@@ -592,10 +759,11 @@ export function createStage(canvas) {
   const ink = createInk(renderer, { ink: PALETTE.ink, paper: PALETTE.paper });
 
   // Dust: a small pool of scribbled puffs thrown up by landings and brakes.
-  const puffMat = new THREE.SpriteMaterial({ map: puffTexture(), transparent: true, depthWrite: false, opacity: 0 });
+  const puffMat = new THREE.SpriteMaterial({ map: puffTexture(), transparent: true, depthWrite: false, opacity: 0, premultipliedAlpha: true });
   const puffs = [];
   for (let i = 0; i < 26; i++) {
     const sprite = new THREE.Sprite(puffMat.clone());
+    sprite.renderOrder = 6;
     sprite.visible = false;
     scene.add(sprite);
     puffs.push({ sprite, life: 0, max: 1, vx: 0, vy: 0, vz: 0, size: 1 });
@@ -607,7 +775,7 @@ export function createStage(canvas) {
       const a = Math.random() * Math.PI * 2;
       p.life = 0;
       p.max = 0.45 + Math.random() * 0.4;
-      p.size = 0.7 + Math.random() * 0.9;
+      p.size = 0.35 + Math.random() * 0.45;
       p.vx = Math.cos(a) * spread * (0.4 + Math.random());
       p.vz = Math.sin(a) * spread * (0.4 + Math.random());
       p.vy = 1.2 + Math.random() * 1.8;
@@ -616,22 +784,13 @@ export function createStage(canvas) {
     }
   }
 
-  const shadowTex = (() => {
-    const c = document.createElement('canvas');
-    c.width = c.height = 128;
-    const ctx = c.getContext('2d');
-    const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
-    g.addColorStop(0, 'rgba(42,38,34,0.55)');
-    g.addColorStop(1, 'rgba(42,38,34,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 128, 128);
-    return new THREE.CanvasTexture(c);
-  })();
+  const shadowTex = shadowTexture();
   const blob = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.6, 2.6),
+    new THREE.PlaneGeometry(2.1, 2.1),
     new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
   );
   blob.rotation.x = -Math.PI / 2;
+  blob.renderOrder = 4;
   blob.visible = false;
   scene.add(blob);
 
@@ -656,6 +815,7 @@ export function createStage(canvas) {
         }
       });
     }
+    if (built.water.userData.heights) built.water.userData.heights.dispose();
     built = null;
     finishBanner = null;
   }
@@ -706,6 +866,9 @@ export function createStage(canvas) {
     geo.setIndex(new THREE.BufferAttribute(index, 1));
     const mat = terrainMaterial(photoTexture);
     mat.uniforms.uPage.value.set(w.page.w, w.page.d);
+    const tear = tearFor(w);
+    mat.uniforms.uBounds.value.set(w.bounds.minX, w.bounds.maxX, w.bounds.minZ, w.bounds.maxZ);
+    mat.uniforms.uTear.value.set(tear.inset, tear.amp);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.frustumCulled = false;
     return mesh;
@@ -753,20 +916,38 @@ export function createStage(canvas) {
     geo.setAttribute('aOffset', new THREE.BufferAttribute(offset, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     geo.setIndex(index);
-    const mesh = new THREE.Mesh(geo, trailMaterial());
+    const mat = trailMaterial();
+    mat.uniforms.uLength.value = T.length;
+    const mesh = new THREE.Mesh(geo, mat);
     mesh.frustumCulled = false;
+    mesh.renderOrder = 1;
     return mesh;
   }
 
   function buildWater(w) {
     const group = new THREE.Group();
     const mat = waterMaterial();
+    // The ground heights as a small texture, for the water's shoreline.
+    const { nx, nz, cell, minX, minZ } = w.bounds;
+    const half16 = new Uint16Array((nx + 1) * (nz + 1));
+    for (let i = 0; i < half16.length; i++) half16[i] = THREE.DataUtils.toHalfFloat(w.heights[i]);
+    const heights = new THREE.DataTexture(half16, nx + 1, nz + 1, THREE.RedFormat, THREE.HalfFloatType);
+    heights.minFilter = THREE.LinearFilter;
+    heights.magFilter = THREE.LinearFilter;
+    heights.needsUpdate = true;
+    mat.uniforms.uHeights.value = heights;
+    // Texel centres sit on the grid nodes.
+    mat.uniforms.uGrid.value.set(minX - cell / 2, minZ - cell / 2, 1 / ((nx + 1) * cell), 1 / ((nz + 1) * cell));
+    group.userData.heights = heights;
     for (const c of w.creeks) {
       const pts = c.points;
       const pos = [];
       const uv = [];
+      const along = [];
       const index = [];
+      let run = 0;
       for (let i = 0; i < pts.length; i++) {
+        if (i > 0) run += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
         const a = pts[Math.max(0, i - 1)];
         const b = pts[Math.min(pts.length - 1, i + 1)];
         let tx = b.x - a.x;
@@ -776,8 +957,9 @@ export function createStage(canvas) {
         tz /= len;
         const half = c.halfWidth * 1.3;
         pos.push(pts[i].x - tz * half, c.level, pts[i].z + tx * half);
-        pos.push(pts[i].x + tz * half, c.level, pts[i].z + tx * half);
-        uv.push(0, i / pts.length, 1, i / pts.length);
+        pos.push(pts[i].x + tz * half, c.level, pts[i].z - tx * half);
+        uv.push(0, i / (pts.length - 1), 1, i / (pts.length - 1));
+        along.push(run, run);
         if (i < pts.length - 1) {
           const o = i * 2;
           index.push(o, o + 2, o + 1, o + 1, o + 2, o + 3);
@@ -786,6 +968,7 @@ export function createStage(canvas) {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      geo.setAttribute('aAlong', new THREE.Float32BufferAttribute(along, 1));
       geo.setIndex(index);
       const mesh = new THREE.Mesh(geo, mat);
       mesh.frustumCulled = false;
@@ -799,7 +982,6 @@ export function createStage(canvas) {
   function buildProps(w) {
     const group = new THREE.Group();
     const popItems = [];
-    const ramp = toonRamp();
 
     // Trees are crossed cards with a scribbled pine on them, so they look
     // drawn from any side.
@@ -811,7 +993,19 @@ export function createStage(canvas) {
     const treeMat = new THREE.MeshBasicMaterial({ map: pineTexture(w.seed), alphaTest: 0.5, side: THREE.DoubleSide });
     const trees = new THREE.InstancedMesh(treeGeo, treeMat, Math.max(1, w.props.trees.length));
     const rockGeo = rockGeometry(w.seed);
-    const rockMat = new THREE.MeshToonMaterial({ color: PALETTE.rock, gradientMap: ramp, flatShading: true });
+    // Rocks: a grey wash, a cool glaze and hatching on the shadow side, and
+    // ink on their sharper edges.
+    const rockMat = sketchMaterial({
+      color: PALETTE.rock,
+      shade: PALETTE.shadow,
+      paper: PALETTE.paper,
+      ink: PALETTE.ink,
+      sky: PALETTE.sky,
+      hatch: 7,
+      edgeWidth: 1.5,
+      fogNear: 260,
+      fogFar: 900,
+    });
     const rocks = new THREE.InstancedMesh(rockGeo, rockMat, Math.max(1, w.props.rocks.length));
     for (const mesh of [trees, rocks]) {
       mesh.frustumCulled = false;
@@ -833,51 +1027,60 @@ export function createStage(canvas) {
       const i = Math.min(T.n - 1, Math.max(0, Math.round(s / T.ds)));
       return { i, x: T.x[i], z: T.z[i], tx: T.tx[i], tz: T.tz[i], y: T.h[i] };
     };
-    const wood = new THREE.MeshToonMaterial({ color: PALETTE.wood, gradientMap: ramp });
-    const ink = new THREE.MeshBasicMaterial({ color: PALETTE.ink });
-    const red = new THREE.MeshBasicMaterial({ color: PALETTE.pencil });
-
-    const pole = (x, y, z, h, mat = ink, r = 0.07) => {
-      const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 6), mat);
-      m.position.set(x, y + h / 2, z);
-      return m;
-    };
-
-    // A red pencil arrow on the ground, pointing at what is coming.
-    const arrowMat = new THREE.MeshBasicMaterial({
-      map: arrowTexture(),
-      transparent: true,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -6,
-      polygonOffsetUnits: -6,
+    const wood = sketchMaterial({
+      color: PALETTE.wood,
+      shade: PALETTE.shadow,
+      paper: PALETTE.paper,
+      ink: PALETTE.ink,
+      sky: PALETTE.sky,
+      hatch: 9,
+      edgeWidth: 1.3,
+      fogNear: 260,
+      fogFar: 900,
     });
-    const arrow = (s) => {
-      const half = 1.1;
-      const len = 2.6;
+    const box = (x, y, z) => addInkEdges(new THREE.BoxGeometry(x, y, z), 20);
+    const ink = new THREE.MeshBasicMaterial({ color: PALETTE.ink });
+
+    // Marks drawn on the ground: a quad laid over the trail from s0 to s1,
+    // built round its own centre so it pops up in place.
+    const decalMat = (map) =>
+      new THREE.MeshBasicMaterial({
+        map,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -6,
+        polygonOffsetUnits: -6,
+      });
+    const decal = (s0, s1, half, mat, order = s1) => {
+      const c = at((s0 + s1) / 2);
+      const cy = w.groundAt(c.x, c.z);
       const pos = [];
       const uv = [];
-      const idx = [];
       for (let k = 0; k < 2; k++) {
-        const p = at(s + (k === 0 ? -len : 0));
+        const p = at(k === 0 ? s0 : s1);
         for (const side of [-1, 1]) {
           const x = p.x - p.tz * side * half;
           const z = p.z + p.tx * side * half;
-          pos.push(x, w.groundAt(x, z) + 0.08, z);
+          pos.push(x - c.x, w.groundAt(x, z) + 0.08 - cy, z - c.z);
           uv.push(side > 0 ? 1 : 0, k);
         }
       }
-      idx.push(0, 2, 1, 1, 2, 3);
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-      geo.setIndex(idx);
-      const mesh = new THREE.Mesh(geo, arrowMat);
+      geo.setIndex([0, 2, 1, 1, 2, 3]);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(c.x, cy, c.z);
       mesh.frustumCulled = false;
       mesh.renderOrder = 3;
       group.add(mesh);
-      popItems.push({ object: mesh, delay: 0, order: s, baseY: 0 });
+      popItems.push({ object: mesh, delay: 0, order, baseY: cy });
+      return mesh;
     };
+    // A red pencil arrow on the ground, pointing at what is coming.
+    const arrowMat = decalMat(arrowTexture());
+    const arrow = (s) => decal(s - 2.6, s, 1.1, arrowMat);
 
     for (const b of w.bridges) {
       const mid = at((b.s0 + b.s1) / 2);
@@ -885,7 +1088,7 @@ export function createStage(canvas) {
       const bridge = new THREE.Group();
       bridge.position.set(mid.x, b.deck - 0.12, mid.z);
       bridge.rotation.y = Math.atan2(mid.tx, mid.tz);
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(b.halfWidth * 2, 0.24, len), wood);
+      const deck = new THREE.Mesh(box(b.halfWidth * 2, 0.24, len), wood);
       bridge.add(deck);
       for (const side of [-1, 1]) {
         const rail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, len), ink);
@@ -905,58 +1108,56 @@ export function createStage(canvas) {
       // Planks laid up the ramp, so the kicker reads as something built.
       const run = j.kind === 'tabletop' ? 7.5 : 8.5;
       const kicker = new THREE.Group();
+      const kc = at(j.s - run / 2);
+      kicker.position.set(kc.x, kc.y, kc.z);
+      const plankGeo = box(w.halfWidth * 2 - 0.2, 0.09, run / 6 - 0.12);
       for (let k = 0; k < 6; k++) {
         const s = j.s - run + ((k + 0.5) * run) / 6;
         const p = at(s);
         const slope = Math.atan2(at(s + 0.7).y - at(s - 0.7).y, 1.4);
-        const plank = new THREE.Mesh(new THREE.BoxGeometry(w.halfWidth * 2 - 0.2, 0.09, run / 6 - 0.12), wood);
-        plank.position.set(p.x, p.y + 0.06, p.z);
+        const plank = new THREE.Mesh(plankGeo, wood);
+        plank.position.set(p.x - kc.x, p.y + 0.06 - kc.y, p.z - kc.z);
         plank.rotation.set(-slope, Math.atan2(p.tx, p.tz), 0, 'YXZ');
         kicker.add(plank);
       }
       group.add(kicker);
-      popItems.push({ object: kicker, delay: 0.2, order: j.s, baseY: 0 });
+      popItems.push({ object: kicker, delay: 0.2, order: j.s, baseY: kc.y });
       arrow(j.s - run - 5);
     }
     for (const d of w.features.drops) arrow(d.s - 7);
     for (const c of w.creeks) if (!c.bridged) arrow(c.s - 9);
 
-    const gate = (s, text, red2) => {
+    // Gates are drawn on a card standing across the trail, like the trees.
+    const gate = (s, text, finish) => {
       const p = at(s);
-      const g = new THREE.Group();
       const span = w.halfWidth + 0.5;
-      for (const side of [-1, 1]) {
-        const x = p.x - p.tz * side * span;
-        const z = p.z + p.tx * side * span;
-        g.add(pole(x, w.heightAt(x, z), z, 3.3, red2 ? red : ink, 0.09));
-      }
-      const { texture, aspect } = labelTexture(text, { size: 120, rotate: 0, seed: s });
-      const heightM = 0.85;
-      const banner = new THREE.Mesh(
-        new THREE.PlaneGeometry(heightM * aspect, heightM),
-        new THREE.MeshBasicMaterial({ map: texture, transparent: true, alphaTest: 0.4, side: THREE.DoubleSide }),
+      const width = span * 2 + 1.2;
+      const top = 3.6;
+      const below = 2.6;
+      const { texture } = gateTexture(text, finish, { width, top, below });
+      const geo = new THREE.PlaneGeometry(width, top + below);
+      geo.translate(0, (top - below) / 2, 0);
+      const card = new THREE.Mesh(
+        geo,
+        new THREE.MeshBasicMaterial({ map: texture, alphaTest: 0.5, side: THREE.DoubleSide }),
       );
-      banner.position.set(p.x, p.y + 2.75, p.z);
-      banner.rotation.y = Math.atan2(p.tx, p.tz) + Math.PI;
-      banner.userData.facing = banner.rotation.y;
-      g.add(banner);
+      // Face the rider coming up the trail.
+      card.rotation.y = Math.atan2(p.tx, p.tz) + Math.PI;
+      card.userData.facing = card.rotation.y;
+      const g = new THREE.Group();
+      g.position.set(p.x, p.y, p.z);
+      g.add(card);
       group.add(g);
-      popItems.push({ object: g, delay: 0, order: s, baseY: 0 });
-      return { ...p, banner };
+      popItems.push({ object: g, delay: 0, order: s, baseY: p.y });
+      return { ...p, s, banner: card };
     };
-    gate(Math.min(11, T.length * 0.05), 'START', false);
+    const startS = Math.min(11, T.length * 0.05);
+    gate(startS, 'START', false);
+    decal(startS - 0.5, startS + 0.5, w.halfWidth * 0.95, decalMat(startLineTexture()), startS);
     const fin = gate(T.length - 0.5, 'FINISH', true);
     finishBanner = fin.banner;
     // A red pencil cross on the ground at the finish.
-    const cross = new THREE.Group();
-    for (const rot of [0.6, -0.6]) {
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.05, 0.28), red);
-      bar.rotation.y = Math.atan2(fin.tx, fin.tz) + rot;
-      cross.add(bar);
-    }
-    cross.position.set(fin.x, fin.y + 0.12, fin.z);
-    group.add(cross);
-    popItems.push({ object: cross, delay: 0, order: T.length, baseY: cross.position.y });
+    decal(T.length - 3.6, T.length - 0.2, 1.7, decalMat(crossTexture()), T.length);
 
     // Handwritten tags on torn paper above each landmark.
     const labels = [];
@@ -1024,8 +1225,7 @@ export function createStage(canvas) {
     const props = buildProps(w);
     const objects = [terrain, trail, water, props.group];
     for (const o of objects) root.add(o);
-    deskMat.uniforms.uPage.value.set(w.page.w, w.page.d);
-    deskMat.uniforms.uMargin.value = w.bounds.minX + w.page.w / 2;
+    desk.build(w);
     built = {
       objects,
       terrain,
@@ -1047,6 +1247,7 @@ export function createStage(canvas) {
     built.trail.material.uniforms.uRise.value = state.rise;
     built.water.userData.material.uniforms.uOpacity.value = state.reveal;
     built.water.userData.material.uniforms.uRise.value = state.rise;
+    desk.setRise(state.rise);
     applyPop(state.pop);
   }
 
@@ -1077,6 +1278,7 @@ export function createStage(canvas) {
     },
     tick(time) {
       if (built) built.water.userData.material.uniforms.uTime.value = time;
+      sky.tick(time);
       const dt = Math.min(0.05, Math.max(0, time - (api._lastTick ?? time)));
       api._lastTick = time;
       for (const p of puffs) {
@@ -1091,8 +1293,8 @@ export function createStage(canvas) {
         p.sprite.position.y += p.vy * dt;
         p.sprite.position.z += p.vz * dt;
         p.vy -= 4 * dt;
-        p.sprite.scale.setScalar(p.size * (0.5 + t * 1.3));
-        p.sprite.material.opacity = (1 - t) * 0.85;
+        p.sprite.scale.setScalar(p.size * (0.6 + t * 1.2));
+        p.sprite.material.opacity = Math.pow(1 - t, 1.5) * 0.7;
       }
     },
     resize(width, height) {

@@ -31,6 +31,7 @@ const FRAG = /* glsl */ `
   uniform float uPaper;
   uniform vec3 uInkColor;
   uniform vec3 uPaperColor;
+  uniform float uPx;
   varying vec2 vUv;
 
   float hash21(vec2 p) {
@@ -68,15 +69,18 @@ const FRAG = /* glsl */ `
   }
 
   void main() {
-    vec2 px = vUv / uTexel;
+    // Positions and steps in CSS pixels, so a retina screen gets the same
+    // line weight and grain as any other.
+    vec2 px = vUv / uTexel / uPx;
+    vec2 texel = uTexel * uPx;
     // Redraw the lines eight times a second with a fresh wobble.
     float frame = floor(uTime * 8.0);
     vec2 wob = vec2(vnoise(px * 0.33 + frame * 7.13), vnoise(px * 0.33 + 31.7 - frame * 3.7)) - 0.5;
-    vec2 uv = vUv + wob * uTexel * 1.5;
+    vec2 uv = vUv + wob * texel * 1.5;
 
     vec3 col = texture2D(tColor, uv).rgb;
     float z = dist(uv);
-    float line = max(stepEdge(uv, vec2(uTexel.x, 0.0), z), stepEdge(uv, vec2(0.0, uTexel.y), z));
+    float line = max(stepEdge(uv, vec2(texel.x, 0.0), z), stepEdge(uv, vec2(0.0, texel.y), z));
     // Nothing to outline against the empty sky.
     line *= 1.0 - smoothstep(uFar * 0.7, uFar * 0.95, z);
     // Press harder close to the camera, lighter into the distance.
@@ -116,6 +120,7 @@ export function createInk(renderer, { ink = '#2a2622', paper = '#f3ead8' } = {})
       uPaper: { value: 1 },
       uInkColor: { value: new THREE.Color(ink) },
       uPaperColor: { value: new THREE.Color(paper) },
+      uPx: { value: 1 },
     },
     vertexShader: VERT,
     fragmentShader: FRAG,
@@ -136,6 +141,7 @@ export function createInk(renderer, { ink = '#2a2622', paper = '#f3ead8' } = {})
       const h = Math.max(2, Math.round(height * pixelRatio));
       target.setSize(w, h);
       material.uniforms.uTexel.value.set(1 / w, 1 / h);
+      material.uniforms.uPx.value = pixelRatio;
     },
     render(world, worldCamera, time) {
       material.uniforms.uNear.value = worldCamera.near;

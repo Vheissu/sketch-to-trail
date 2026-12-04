@@ -193,6 +193,17 @@ export function buildWorld(course, opts = {}) {
     const steps = 23;
     // A creek runs out from the crossing until it would meet another part of
     // the trail, so it never cuts the route twice.
+    const distToOtherTrail = (x, z) => {
+      let best = Infinity;
+      for (let i = 0; i <= m; i += 2) {
+        // The stretch it starts from does not count, or the creek would stop
+        // the moment it left the crossing.
+        if (Math.abs(T.s[i] - c.s) < 28) continue;
+        const d2 = (T.x[i] - x) ** 2 + (T.z[i] - z) ** 2;
+        if (d2 < best) best = d2;
+      }
+      return Math.sqrt(best);
+    };
     const arm = (sign) => {
       const pts = [];
       for (let k = 1; k <= steps; k++) {
@@ -202,7 +213,7 @@ export function buildWorld(course, opts = {}) {
         const wobble = (noise(u / 26 + 11.3, c.i * 0.37) - 0.5) * 18 * smoothstep(0, 22, Math.abs(u));
         const x = c.x + nx * u + c.tx * wobble;
         const z = c.z + nz * u + c.tz * wobble;
-        if (Math.abs(u) > 6 && distToTrailRaw(x, z) < 15) break;
+        if (Math.abs(u) > 6 && distToOtherTrail(x, z) < 15) break;
         if (x < minX + 4 || x > maxX - 4 || z < minZ + 4 || z > maxZ - 4) break;
         pts.push({ x, z });
       }
