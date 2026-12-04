@@ -21,6 +21,7 @@ const els = {
   mapFrame: $('.map-frame'),
   uploadBtn: $('#upload-btn'),
   sampleBtn: $('#sample-btn'),
+  shelf: $('#map-shelf'),
   file: $('#file'),
   statusNote: $('#status-note'),
   exampleImg: $('#example-img'),
@@ -44,13 +45,15 @@ const els = {
   finishTime: $('#finish-time'),
   againBtn: $('#again-btn'),
   editBtn: $('#edit-btn'),
+  trailsBtn: $('#trails-btn'),
 };
 
 const app = {
   screen: 'intro',
   live: false,
   model: null,
-  sample: null,
+  maps: [],
+  featured: null,
   image: null,
   course: null,
   playable: null,
@@ -65,7 +68,7 @@ const app = {
   finishTimer: 0,
 };
 
-const map = createMap(els.map);
+const mapView = createMap(els.map);
 const input = createInput();
 const stage = createStage(els.stage);
 const game = createGame(stage, input, {
@@ -109,7 +112,7 @@ function show(screen) {
   els.mapScreen.hidden = screen !== 'map';
   els.hud.hidden = screen !== 'ride';
   els.finish.hidden = screen !== 'finish';
-  if (screen === 'map') requestAnimationFrame(() => map.redraw());
+  if (screen === 'map') requestAnimationFrame(() => mapView.redraw());
 }
 
 function toast(text, ms = 2600) {
@@ -139,8 +142,8 @@ function loadImage(url) {
 
 // ------------------------------------------------------------------ intro
 
-function placeCallouts() {
-  const course = app.sample.course;
+function placeCallouts(loaded) {
+  const course = loaded.course;
   const path = buildPath(course);
   const mid = path.at(path.length * 0.3);
   const items = [
@@ -166,18 +169,73 @@ function placeCallouts() {
   }
 }
 
-async function loadSample() {
-  const res = await fetch('/sample/course.json');
-  if (!res.ok) throw new Error('The bundled sample is missing.');
+/**
+ * Fetch a bundled map: its photo and the course that was drawn from it. The
+ * result is kept so the shelf can be clicked more than once.
+ */
+function loadMap(map) {
+  if (!map.loaded) {
+    map.loaded = (async () => {
+      const res = await fetch(map.course);
+      if (!res.ok) throw new Error(`${map.title} could not be loaded.`);
+      const json = await res.json();
+      const img = await loadImage(map.image);
+      const { course, errors } = normaliseCourse(json, { aspect: img.width / img.height, source: 'map' });
+      if (!course) throw new Error(errors[0]?.message || `${map.title} could not be read.`);
+      const check = validateCourse(course);
+      if (!check.ok) throw new Error(check.errors[0].message);
+      return { course, image: img, url: map.image, aspect: img.width / img.height };
+    })().catch((err) => {
+      map.loaded = null;
+      throw err;
+    });
+  }
+  return map.loaded;
+}
+
+function renderShelf() {
+  els.shelf.innerHTML = '';
+  for (const map of app.maps) {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'map-card';
+    btn.dataset.slug = map.slug;
+    const photo = document.createElement('span');
+    photo.className = 'map-card-photo';
+    const img = document.createElement('img');
+    img.src = map.thumb;
+    img.alt = '';
+    img.loading = 'lazy';
+    photo.append(img);
+    const title = document.createElement('span');
+    title.className = 'map-card-title';
+    title.textContent = map.title;
+    const meta = document.createElement('span');
+    meta.className = 'map-card-meta';
+    const count = map.landmarks;
+    meta.textContent = count ? `${count} landmark${count === 1 ? '' : 's'}` : 'Plain trail';
+    btn.append(photo, title, meta);
+    btn.addEventListener('click', () => {
+      runMap(map).catch((err) => toast(err.message, 4000));
+    });
+    li.append(btn);
+    els.shelf.append(li);
+  }
+}
+
+async function loadMaps() {
+  const res = await fetch('/maps/index.json');
+  if (!res.ok) throw new Error('The bundled trails are missing.');
   const json = await res.json();
-  const img = await loadImage('/sample/sketch.png');
-  const { course, errors } = normaliseCourse(json, { aspect: img.width / img.height, source: 'sample' });
-  if (!course) throw new Error(errors[0]?.message || 'The bundled sample could not be read.');
-  const check = validateCourse(course);
-  if (!check.ok) throw new Error(check.errors[0].message);
-  app.sample = { course, image: img, url: '/sample/sketch.png', aspect: img.width / img.height };
-  els.exampleImg.src = app.sample.url;
-  placeCallouts();
+  const maps = Array.isArray(json?.maps) ? json.maps.filter((m) => m && m.slug && m.image && m.course && m.thumb) : [];
+  if (!maps.length) throw new Error('The bundled trails are missing.');
+  app.maps = maps;
+  app.featured = maps.find((m) => m.featured) || maps[0];
+  renderShelf();
+  const loaded = await loadMap(app.featured);
+  els.exampleImg.src = loaded.url;
+  placeCallouts(loaded);
 }
 
 // -------------------------------------------------------------------- map
@@ -229,7 +287,7 @@ function sizeMapFrame() {
 
 function openMap(mode, data = {}) {
   show('map');
-  map.setImage(app.image.img);
+  mapView.setImage(app.image.img);
   sizeMapFrame();
   els.editForm.hidden = true;
   els.mapStatus.classList.remove('is-error');
@@ -250,6 +308,7 @@ function openMap(mode, data = {}) {
     setActions([
       { id: 'ride-btn', label: 'Ride it', primary: true, onClick: () => rideCourse(app.course) },
       { id: 'another-btn', label: 'Upload another', onClick: () => els.file.click() },
+      { id: 'shelf-btn', label: 'Other trails', onClick: () => show('intro') },
     ]);
   } else if (mode === 'error') {
     els.mapTitle.textContent = data.title || 'That sketch needs a fix';
@@ -312,7 +371,7 @@ async function interpret() {
   });
   app.busy = false;
   if (!res.ok) {
-    map.clearCourse();
+    mapView.clearCourse();
     openMap('error', {
       title: res.code === 'ambiguous_sketch' || res.code === 'unusable_course' ? 'That sketch needs a fix' : 'Could not read that sketch',
       message: res.message,
@@ -323,7 +382,7 @@ async function interpret() {
   const { course, errors, warnings } = normaliseCourse(res.course, { aspect: app.image.aspect, source: 'interpreted' });
   const check = course ? validateCourse(course) : { ok: false, errors, warnings: [] };
   if (!course || !check.ok) {
-    map.clearCourse();
+    mapView.clearCourse();
     openMap('error', {
       title: 'That sketch needs a fix',
       message: (check.errors[0] || errors[0] || {}).message || 'The sketch could not be turned into a course.',
@@ -335,7 +394,7 @@ async function interpret() {
   app.playable = course;
   app.previous = null;
   app.diff = null;
-  map.setCourse(course, { animate: true });
+  mapView.setCourse(course, { animate: true });
   renderOrder(course);
   openMap('traced', { warnings: [...(res.warnings || []), ...warnings, ...check.warnings] });
 }
@@ -361,8 +420,8 @@ async function handleFile(file) {
     app.course = null;
     app.previous = null;
     app.diff = null;
-    map.setImage(img);
-    map.clearCourse();
+    mapView.setImage(img);
+    mapView.clearCourse();
     await interpret();
   } catch (err) {
     toast(err.message || 'That file could not be opened. Try a PNG or JPEG photo.', 4000);
@@ -410,20 +469,26 @@ function prepareForModel(canvas) {
   return { dataUrl: out.toDataURL('image/jpeg', 0.92), rotated };
 }
 
-async function runSample() {
+async function runMap(map) {
   clearTimeout(app.autoRide);
-  if (!app.sample) await loadSample();
-  app.image = { url: app.sample.url, img: app.sample.image, aspect: app.sample.aspect, dataUrl: null };
-  app.course = app.sample.course;
-  app.playable = app.sample.course;
+  const loaded = await loadMap(map);
+  app.image = { url: loaded.url, img: loaded.image, aspect: loaded.aspect, dataUrl: null };
+  app.course = loaded.course;
+  app.playable = loaded.course;
   app.previous = null;
   app.diff = null;
-  map.setImage(app.sample.image);
-  map.setCourse(app.course, { animate: true });
+  mapView.setImage(loaded.image);
+  mapView.setCourse(app.course, { animate: true });
   renderOrder(app.course);
   openMap('traced');
-  // The sample runs from the opening screen to the finish without another click.
+  // A bundled trail runs from the opening screen to the finish without
+  // another click. Touching the map cancels it.
   app.autoRide = setTimeout(() => rideCourse(app.course), 2600);
+}
+
+function runSample() {
+  if (!app.featured) return Promise.reject(new Error('The bundled trails are missing.'));
+  return runMap(app.featured);
 }
 
 // ------------------------------------------------------------------- ride
@@ -488,7 +553,7 @@ function openEdit() {
   clearTimeout(app.finishTimer);
   app.previous = null;
   app.diff = null;
-  map.setCourse(app.course, {});
+  mapView.setCourse(app.course, {});
   renderOrder(app.course);
   openMap('edit');
 }
@@ -520,7 +585,7 @@ async function applyEdit(event) {
   app.course = res.course;
   app.playable = res.course;
   app.diff = res.diff;
-  map.setCourse(res.course, { previousCourse: app.previous, diffResult: res.diff, animate: true });
+  mapView.setCourse(res.course, { previousCourse: app.previous, diffResult: res.diff, animate: true });
   renderOrder(res.course, res.diff);
   openMap('edited', { message: res.message });
 }
@@ -533,7 +598,7 @@ function resize() {
   game.resize(w, h);
   if (app.screen === 'map') {
     sizeMapFrame();
-    map.redraw();
+    mapView.redraw();
   }
 }
 
@@ -550,11 +615,12 @@ els.map.addEventListener('pointerdown', () => clearTimeout(app.autoRide));
 els.editForm.addEventListener('submit', applyEdit);
 els.editCancel.addEventListener('click', () => {
   if (app.playable) rideCourse(app.playable);
-  else runSample();
+  else runSample().catch((err) => toast(err.message, 4000));
 });
 els.restartBtn.addEventListener('click', restartRide);
 els.againBtn.addEventListener('click', restartRide);
 els.editBtn.addEventListener('click', openEdit);
+els.trailsBtn.addEventListener('click', () => show('intro'));
 input.onRestart(() => {
   if (app.screen === 'ride' || app.screen === 'finish') restartRide();
 });
@@ -564,19 +630,20 @@ window.addEventListener('resize', resize);
 async function boot() {
   resize();
   try {
-    await loadSample();
+    await loadMaps();
   } catch (err) {
     console.error(err);
-    els.statusNote.textContent = 'The bundled sample could not be loaded.';
+    els.statusNote.textContent = 'The bundled trails could not be loaded.';
     els.sampleBtn.disabled = true;
+    els.shelf.hidden = true;
   }
   const status = await api.getStatus();
   app.live = Boolean(status.ok && status.live);
   app.model = status.model || null;
   if (app.live) {
-    els.statusNote.textContent = 'Live interpretation is on. The sample works without it.';
+    els.statusNote.textContent = 'Live interpretation is on. The bundled trails work without it.';
   } else {
-    els.statusNote.textContent = 'No API key on the server, so uploads will not be interpreted. The sample runs without one.';
+    els.statusNote.textContent = 'No API key on the server, so uploads will not be interpreted. The bundled trails run without one.';
   }
 }
 

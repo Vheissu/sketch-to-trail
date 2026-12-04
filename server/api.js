@@ -78,7 +78,7 @@ async function handleInterpret(req, res, config) {
       res,
       503,
       'no_credentials',
-      'Live interpretation needs an API key on the server. Add OPENAI_API_KEY to .env and restart, or ride the bundled sample.',
+      'Live interpretation needs an API key on the server. Add OPENAI_API_KEY to .env and restart, or ride one of the bundled trails.',
     );
   }
 
@@ -222,7 +222,7 @@ export function createApiHandler(env = process.env) {
           model: config.live ? config.model : null,
           message: config.live
             ? 'Live interpretation is ready.'
-            : 'No API key is configured, so only the bundled sample can be ridden.',
+            : 'No API key is configured, so only the bundled trails can be ridden.',
         });
       }
       if (req.method === 'POST' && route === 'interpret') return await handleInterpret(req, res, config);

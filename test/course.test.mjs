@@ -171,3 +171,16 @@ test('a jump cannot be moved into the finish', () => {
   assert.equal(result.ok, false);
   assert.match(result.error, /land the jump/);
 });
+test('a landmark that is really the finish mark is dropped', () => {
+  const { course, warnings } = normaliseCourse({
+    aspect: 1.45,
+    route: [{ x: 0.1, y: 0.5 }, { x: 0.5, y: 0.4 }, { x: 0.9, y: 0.5 }],
+    landmarks: [
+      { type: 'jump', label: 'jump', t: 0.3 },
+      { type: 'viewpoint', label: 'FINISH', t: 0.9 },
+    ],
+  });
+  assert.equal(course.landmarks.length, 1);
+  assert.equal(course.landmarks[0].type, 'jump');
+  assert.ok(warnings.some((w) => /marks the route/.test(w)));
+});

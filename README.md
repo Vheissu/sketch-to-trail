@@ -28,8 +28,24 @@ OPENAI_API_KEY=sk-...
 Optional: `SKETCH_MODEL` (default `gpt-5.4`), `OPENAI_BASE_URL`, `PORT`.
 The key is read by the Node server and never sent to the browser.
 
-Without a key the bundled sample still runs from the opening screen to the
+Without a key the bundled trails still run from the opening screen to the
 finish. Uploads and edits then return a plain explanation and a way to retry.
+
+## Trails
+
+Four trails ship with the demo, so there is something to ride before you
+draw anything. Pick one from the shelf on the opening screen and it rides
+straight away; no API key is involved.
+
+| Trail | Page | What is on it |
+|---|---|---|
+| Creek Run | Landscape | Two switchbacks, a creek crossing, a drop. The sample. |
+| Ridge Traverse | Landscape | A long diagonal off the ridge, a rock garden, a drop. |
+| Up the Creek | Portrait | Creek and bridge first, then a jump and a climb. |
+| Switchback Hill | Portrait | Three hairpins, rocks, trees and a jump. |
+
+Each one lives in `public/maps/<slug>/` as a photo, a thumbnail and the
+course that was drawn from it, and `public/maps/index.json` lists them.
 
 ## Controls
 
@@ -71,14 +87,16 @@ npm run verify     # the whole flow in a real browser
 `npm run verify` needs a browser: run `npx playwright install chromium` once.
 With an API key it pushes two sketches the app was not built around through
 live interpretation, refuses an ambiguous one, applies the scripted edit and
-rides the result. Without a key it checks the sample, the controls, the error
-paths and the phone layout. Screenshots are written to `test/artifacts/`.
+rides the result. Without a key it checks the bundled trails, the controls,
+the error paths and the phone layout. Screenshots are written to
+`test/artifacts/`.
 
 ## The sketches
 
-`npm run sketches` redraws `public/sample/sketch.png` and the fixtures in
-`test/fixtures/`. The picture is drawn from the same path samples that go
-into the course JSON beside it, so the sketch and the ride cannot drift apart.
+`npm run sketches` redraws the bundled trails in `public/maps/` and the
+fixtures in `test/fixtures/`. The picture is drawn from the same path samples
+that go into the course JSON beside it, so the sketch and the ride cannot
+drift apart.
 
 ## Credits
 

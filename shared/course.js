@@ -441,6 +441,11 @@ export function normaliseCourse(raw, opts = {}) {
     }
     counter += 1;
     const label = typeof lm.label === 'string' && lm.label.trim() ? lm.label.trim().slice(0, 24) : type;
+    if (/^(start|finish|fin|end|begin)$/i.test(label)) {
+      // The word that marks the end of the route is not a feature on it.
+      warnings.push(`Skipped "${label}", which marks the route rather than a feature on it.`);
+      continue;
+    }
     base.landmarks.push({
       id: typeof lm.id === 'string' && lm.id ? lm.id : `L${counter}`,
       type,

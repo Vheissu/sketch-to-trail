@@ -1,0 +1,44 @@
+{
+  "maps": [
+    {
+      "slug": "creek-run",
+      "title": "Creek Run",
+      "blurb": "Two switchbacks, a creek crossing and a drop. The trail the demo is built around.",
+      "image": "/maps/creek-run/sketch.jpg",
+      "thumb": "/maps/creek-run/thumb.jpg",
+      "course": "/maps/creek-run/course.json",
+      "landmarks": 8,
+      "featured": true
+    },
+    {
+      "slug": "ridge-traverse",
+      "title": "Ridge Traverse",
+      "blurb": "A long diagonal off the ridge, a rock garden, then a drop and a switchback.",
+      "image": "/maps/ridge-traverse/sketch.jpg",
+      "thumb": "/maps/ridge-traverse/thumb.jpg",
+      "course": "/maps/ridge-traverse/course.json",
+      "landmarks": 6,
+      "featured": false
+    },
+    {
+      "slug": "up-the-creek",
+      "title": "Up the Creek",
+      "blurb": "A portrait page. Creek and bridge first, a jump, then the climb to the top.",
+      "image": "/maps/up-the-creek/sketch.jpg",
+      "thumb": "/maps/up-the-creek/thumb.jpg",
+      "course": "/maps/up-the-creek/course.json",
+      "landmarks": 4,
+      "featured": false
+    },
+    {
+      "slug": "switchback-hill",
+      "title": "Switchback Hill",
+      "blurb": "Three hairpins stacked up a portrait page, with a jump on the middle leg.",
+      "image": "/maps/switchback-hill/sketch.jpg",
+      "thumb": "/maps/switchback-hill/thumb.jpg",
+      "course": "/maps/switchback-hill/course.json",
+      "landmarks": 7,
+      "featured": false
+    }
+  ]
+}

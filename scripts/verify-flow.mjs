@@ -91,6 +91,9 @@ async function main() {
     await page.waitForSelector('#example-img[src]');
     await page.waitForFunction(() => document.querySelectorAll('.callout').length >= 3);
     check('opening screen shows both actions and the example sketch', (await page.isVisible('#upload-btn')) && (await page.isVisible('#sample-btn')) && (await page.isVisible('#example-img')));
+    const cards = await page.$$eval('.map-card', (els) => els.map((e) => ({ slug: e.dataset.slug, title: e.querySelector('.map-card-title').textContent, meta: e.querySelector('.map-card-meta').textContent, img: e.querySelector('img').getAttribute('src') })));
+    const thumbsLoaded = await page.$$eval('.map-card img', (els) => els.every((e) => e.complete && e.naturalWidth > 0));
+    check('the shelf offers several trails out of the box', cards.length >= 3 && thumbsLoaded, cards.map((c) => c.title).join(', '));
     await page.screenshot({ path: path.join(shots, '01-opening.png') });
 
     // ---- sample, opening screen to finish -------------------------------
@@ -125,10 +128,24 @@ async function main() {
     const afterRestart = Number(await page.textContent('#timer'));
     check('R restarts quickly', afterRestart < 1.2, `timer ${afterRestart}s`);
 
+    // ---- a bundled trail from the shelf ----------------------------------
+    await page.goto(BASE, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.map-card');
+    const picked = cards[cards.length - 1];
+    await page.click(`.map-card[data-slug="${picked.slug}"]`);
+    await page.waitForSelector('#ride-btn');
+    await sleep(1700);
+    await page.screenshot({ path: path.join(shots, '04b-shelf-map.png') });
+    const shelfOrder = await page.$$eval('#ride-order li', (els) => els.map((e) => e.textContent.replace(/^\d+/, '').trim()));
+    check(`${picked.slug}: the shelf loads a trail with its landmarks`, shelfOrder.length >= 3, shelfOrder.join(' > '));
+    await page.click('#ride-btn');
+    await page.waitForFunction(() => document.querySelector('#hud') && !document.querySelector('#hud').hidden, null, { timeout: 25_000 });
+    await rideToFinish(page, `04c-${picked.slug}`);
+
     // ---- a sketch that cannot be ridden ---------------------------------
     if (hasKey) {
       await page.goto(BASE, { waitUntil: 'networkidle' });
-      await page.setInputFiles('#file', path.join(root, 'test/fixtures/sketch-d.png'));
+      await page.setInputFiles('#file', path.join(root, 'test/fixtures/sketch-d.jpg'));
       await page.waitForSelector('#retry-btn', { timeout: 90_000 });
       const message = await page.textContent('#map-status');
       const problems = await page.$$eval('#map-problems li', (els) => els.map((e) => e.textContent));
@@ -140,7 +157,7 @@ async function main() {
       for (const name of ['sketch-c', 'sketch-b']) {
         await page.goto(BASE, { waitUntil: 'networkidle' });
         const truth = JSON.parse(await fs.readFile(path.join(root, `test/fixtures/${name}.json`), 'utf8'));
-        await page.setInputFiles('#file', path.join(root, `test/fixtures/${name}.png`));
+        await page.setInputFiles('#file', path.join(root, `test/fixtures/${name}.jpg`));
         await page.waitForSelector('#ride-btn', { timeout: 90_000 });
         await sleep(1800);
         await page.screenshot({ path: path.join(shots, `07-${name}-map.png`) });
@@ -197,7 +214,7 @@ async function main() {
     check('a file that is not a photo is refused', true, await page.textContent('#toast'));
 
     await page.route('**/api/interpret', (route) => route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: { code: 'upstream_error', message: 'The interpreter is having trouble right now. Try again in a moment.', retryable: true } }) }));
-    await page.setInputFiles('#file', path.join(root, 'test/fixtures/sketch-b.png'));
+    await page.setInputFiles('#file', path.join(root, 'test/fixtures/sketch-b.jpg'));
     await page.waitForSelector('#retry-btn', { timeout: 15_000 });
     const errText = await page.textContent('#map-status');
     await page.screenshot({ path: path.join(shots, '12-api-error.png') });

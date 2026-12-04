@@ -73,6 +73,6 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(port, () => {
-  const key = process.env.OPENAI_API_KEY ? 'live interpretation on' : 'no API key: sample only';
+  const key = process.env.OPENAI_API_KEY ? 'live interpretation on' : 'no API key: bundled trails only';
   console.log(`Sketch to Trail running at http://localhost:${port} (${key})`);
 });
