@@ -51,23 +51,27 @@ course that was drawn from it, and `public/maps/index.json` lists them.
 
 | | Desktop | Touch |
 |---|---|---|
-| Steer | Left and right arrows, or A and D | Left and Right buttons |
+| Steer | Left and right arrows, or A and D | Left and Right buttons, and you can slide between them |
 | Brake | Down arrow or S | Brake button |
 | Crouch, then pop | Hold Space, let go | Pop button |
-| Pedal harder | Up arrow or W | |
+| Pedal | Up arrow or W | Pedal button |
 | Restart | R | Restart |
 
-In the air, left and right whip the bike round, up takes your hands off the
-bars and down tips the nose for a steep landing. Straighten up before you
-touch down.
+Let go of Space from about a third of a second before a lip to a third of a
+second after it and you get the big jump; hold it through the lip and the
+bike soaks it up instead. In the air, left and right whip the bike round, up
+takes your hands off the bars and down tips the nose for a steep landing.
+Straighten up before you touch down.
 
 ## Riding
 
-The bike is not on rails. You steer it, gravity and pedalling set the pace,
-and the drawn trail is only there to be followed. A corner taken faster than
-the tyres hold runs wide. Run off the dirt for more than a moment, hit a tree
-or a rock, land sideways or flat, and you crash: the rider is thrown, the
-run's combo is gone, and you start again from the last landmark you passed.
+The bike is not on rails. The bars turn at a rate that builds while you hold
+a key and settle back when you let go, the bike has to lean before it turns,
+and gravity and pedalling set the pace. A corner taken faster than the tyres
+hold skids and runs wide, and a skid held for a couple of seconds washes
+out. Run off the dirt for more than a moment, hit a tree or a rock, land
+sideways or flat, and you crash: the rider is thrown, the run's combo is
+gone, and you start again from just before the last landmark you passed.
 
 Air time and tricks score, and a clean landing builds a combo. The finish
 page stamps a medal against par (gold under 90% of par, silver under par,

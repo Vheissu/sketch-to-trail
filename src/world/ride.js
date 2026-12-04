@@ -3,23 +3,50 @@
 // there to be followed. A corner taken faster than the tyres can hold runs
 // wide, a jump has to be popped and landed straight, and anything solid ends
 // the run and sends you back to the last landmark.
+//
+// Steering works the way a bike does: the bars turn at a rate rather than
+// snapping to lock, the bike has to lean before it turns, and how hard it
+// can turn depends on speed. Ask more of the tyres than they hold and the
+// bike slides, scrubs speed and, held too long, washes out.
 
 import { clamp, damp, angleDelta } from '../util/math.js';
 
-const GRAVITY = 13;
+const GRAVITY = 13; // on the way up
+const FALL_GRAVITY = 14.5; // on the way down, so the bike comes back with weight
+const G = 9.8; // for lean angles
 const GRIP = 10.5; // m/s² the tyres hold on flat dirt
 const BANK_GRIP = 12; // extra grip per radian of berm
 const MAX_SPEED = 21;
-const SPIN_RATE = 4.6; // rad/s the bike can be spun in the air
-const POP_FLAT = 2.5; // m/s from a pop on flat ground
-const POP_LIP = 3.8; // m/s from a pop timed on a lip
-const ALIGN = 0.85; // how hard the bike settles down the trail when left alone
+const WHEELBASE = 1.14;
 
+const STEER_IN = 4; // bar travel per second toward the key, at walking pace
+const STEER_OUT = 5.5; // bar travel per second back to centre
+const K_LOW = 0.42; // tightest line (1/m) the bars allow at walking pace
+const OVERSTEER = 1.22; // full lock at speed asks this much of the tyres
+const LEAN_RATE = 8.5;
+const SLIDE = 3; // how fast asking too much of the tyres builds into a wash-out // how quickly the bike tips into a turn
+const ASSIST = 0.5; // with the bars centred, the bike settles down the trail
+
+const BRAKE = 7.5; // m/s² at full brake
+const CRUISE = 9; // soft pedalling holds this on the flat
+const SPRINT = 13.5; // standing on the pedals gets to here
+const CADENCE = 1.05; // crank radians per metre of travel
+
+const AIR_ASSIST = 1.1; // how much a jump on a bend follows the bend
+const AIR_STEER = 0.4; // rad/s of heading the hips can find in the air
+const WHIP_RATE = 5.4; // rad/s the bike can be thrown sideways in the air
+const POP_FLAT = 2.6; // m/s from a bunny hop on flat ground
+const POP_LIP = 2.3; // m/s a pop adds on top of a lip
+const POP_WINDOW = 0.33; // seconds either side of a lip that still count
+const SOAK = 0.82; // crouching through a lip without popping flattens it
+
+const TAU = Math.PI * 2;
 const wrap = (a) => {
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
+  while (a > Math.PI) a -= TAU;
+  while (a < -Math.PI) a += TAU;
   return a;
 };
+const approach = (from, to, step) => (from < to ? Math.min(to, from + step) : Math.max(to, from - step));
 
 export function createRide(world) {
   const T = world.trail;
@@ -76,8 +103,36 @@ export function createRide(world) {
     fromLip: false,
     popped: false,
     crouchHeld: false,
+    popBuffer: 0,
+    popPower: 0,
+    lipTime: -1,
+    lipVy: 0,
+    lipY: 0,
     rough: 0,
     splash: 0,
+    // Bars, lean and tyres.
+    bar: 0,
+    steerHeld: 0,
+    steerAngle: 0,
+    tip: 0,
+    slip: 0,
+    drift: 0,
+    brake: 0,
+    // Pedalling and the rider's stance.
+    drive: 0,
+    seated: 1,
+    sprint: false,
+    // Suspension: vertical compression and fore-aft pitch, both springs.
+    sus: 0,
+    susVel: 0,
+    dive: 0,
+    diveVel: 0,
+    // Air.
+    whip: 0,
+    whipVel: 0,
+    handsUp: false,
+    noseDown: false,
+    wobble: 0,
     lean: 0,
     pitch: 0,
     pedal: 0,
@@ -142,19 +197,48 @@ export function createRide(world) {
     state.launchS = -1;
     state.fromLip = false;
     state.popped = false;
+    state.lipTime = -1;
+    state.whip = 0;
+    state.whipVel = 0;
+    state.handsUp = false;
+    state.noseDown = false;
     state.pending = 0;
   }
 
-  function reset() {
+  /** Bars straight, springs settled, nothing carried over. */
+  function settle() {
     Object.assign(state, {
       rough: 0,
-      splash: 0,
       lean: 0,
       pitch: 0,
-      pedal: 0,
-      wheel: 0,
       crouch: 0,
       crouchHeld: false,
+      popBuffer: 0,
+      popPower: 0,
+      bar: 0,
+      steerHeld: 0,
+      steerAngle: 0,
+      tip: 0,
+      slip: 0,
+      drift: 0,
+      brake: 0,
+      drive: 0,
+      seated: 1,
+      sprint: false,
+      sus: 0,
+      susVel: 0,
+      dive: 0,
+      diveVel: 0,
+      wobble: 0,
+    });
+  }
+
+  function reset() {
+    settle();
+    Object.assign(state, {
+      splash: 0,
+      pedal: 0,
+      wheel: 0,
       time: 0,
       ready: 0,
       passed: 0,
@@ -192,13 +276,10 @@ export function createRide(world) {
     // whatever comes next.
     const s = clamp(state.checkpoint - 10, 4, L - 8);
     clearAir();
+    settle();
     state.crashed = null;
     state.crashTime = 0;
     state.offTime = 0;
-    state.rough = 0;
-    state.lean = 0;
-    state.pitch = 0;
-    state.crouch = 0;
     put(s, clearLane(s), 4);
     return state;
   }
@@ -219,7 +300,19 @@ export function createRide(world) {
     state.maxSpin = 0;
     state.noHand = 0;
     state.dip = 0;
+    state.whip = 0;
+    state.whipVel = 0;
     state.vy = vy;
+    // The legs and fork push the bike away from the ground.
+    state.susVel -= 3.5;
+  }
+
+  /** Springs and smoothing that run whatever the bike is doing. */
+  function springs(dt, susTarget, diveTarget) {
+    state.susVel += ((susTarget - state.sus) * 150 - state.susVel * 15) * dt;
+    state.sus = clamp(state.sus + state.susVel * dt, -0.35, 1.3);
+    state.diveVel += ((diveTarget - state.dive) * 95 - state.diveVel * 10) * dt;
+    state.dive = clamp(state.dive + state.diveVel * dt, -0.16, 0.12);
   }
 
   /**
@@ -229,6 +322,8 @@ export function createRide(world) {
     const events = [];
     const steer = clamp(input.steer || 0, -1, 1);
     const pop = Boolean(input.pop);
+    const brakeKey = Boolean(input.brake);
+    const pedalKey = Boolean(input.pedal);
 
     if (state.crashed) {
       state.crashTime += dt;
@@ -239,11 +334,17 @@ export function createRide(world) {
       project();
       place();
       state.y = Math.max(state.ground, state.y - 9 * dt);
+      springs(dt, 0, 0);
       return events;
     }
     if (state.ready > 0) {
-      // Holding on the start line.
+      // Holding on the start line, one foot down: the rider can still sink
+      // into the bike and turn the bars.
       state.ready = Math.max(0, state.ready - dt);
+      state.crouch += ((pop ? 1 : 0) - state.crouch) * damp(6, dt);
+      state.bar = approach(state.bar, steer * 0.5, STEER_OUT * dt);
+      state.steerAngle = state.bar * 0.45;
+      springs(dt, state.crouch * 0.6, 0);
       return events;
     }
     if (state.finished) {
@@ -258,71 +359,199 @@ export function createRide(world) {
       state.y = state.ground;
       state.lean += (0 - state.lean) * damp(5, dt);
       state.pitch += (0 - state.pitch) * damp(5, dt);
+      state.bar += (0 - state.bar) * damp(5, dt);
+      state.steerAngle = 0;
+      state.drift += (0 - state.drift) * damp(5, dt);
+      state.brake += ((state.v > 0.3 ? 0.6 : 0) - state.brake) * damp(6, dt);
+      state.seated += (1 - state.seated) * damp(3, dt);
+      state.drive = 0;
+      state.crouch += (0 - state.crouch) * damp(4, dt);
+      state.tip += (0 - state.tip) * damp(5, dt);
+      state.wheel += (state.v * dt) / 0.36;
+      springs(dt, state.brake * 0.1, -0.05 * state.brake);
       return events;
     }
 
     state.time += dt;
     const here = sample(state.s, tmp);
     const trailYaw = Math.atan2(here.tx, here.tz);
+    const off = Math.abs(state.d) - halfWidth;
+    state.rough = off > 0 ? Math.min(1, off / 2.2) : 0;
+    const v = state.v;
+
+    // The brake lever is squeezed, not switched.
+    state.brake += ((brakeKey ? 1 : 0) - state.brake) * damp(brakeKey ? 9 : 14, dt);
+    state.wobble = Math.max(0, state.wobble - dt * 1.3);
 
     // ---- steering ------------------------------------------------------
+    let scrub = 0;
     if (!state.air) {
-      const grip = GRIP + Math.abs(here.bank) * BANK_GRIP;
-      const rate = Math.min(2.9, grip / Math.max(state.v, 2.5));
+      // The bars move at a rate, quicker the longer the key is held and
+      // slower at speed; let go and they come back to centre on their own.
+      state.steerHeld = steer !== 0 ? state.steerHeld + dt : 0;
+      const build = 0.55 + 0.45 * Math.min(1, state.steerHeld / 0.25);
+      const rate = steer !== 0 && steer * state.bar >= 0 ? (STEER_IN * build) / (1 + v * 0.03) : STEER_OUT;
+      state.bar = approach(state.bar, steer, rate * dt);
+
+      // How tight the bars let the bike turn falls with speed. Up to a
+      // middling pace full lock asks a little more than the tyres can give;
+      // flat out it asks a little less, so a fast bend has to be braked for
+      // rather than flicked at.
+      const ask = OVERSTEER - (OVERSTEER - 0.9) * clamp((v - 8) / 7, 0, 1);
+      const kLimit = Math.min(K_LOW, (ask * GRIP) / Math.max(v * v, 1));
+      const kWant = state.bar * kLimit;
+      state.steerAngle = Math.atan(WHEELBASE * kWant);
+
+      // The bike leans before it turns: that lag is the weight of it.
+      const leanWant = Math.atan((v * v * kWant) / G);
+      state.tip += (leanWant - state.tip) * damp(LEAN_RATE, dt);
+      const surface = (1 - 0.35 * state.rough) * (state.inWater ? 0.8 : 1) * (1 - 0.3 * state.wobble);
+      // Braking uses up some of what the tyres have for cornering.
+      const grip = (GRIP + Math.abs(here.bank) * BANK_GRIP) * surface * (1 - 0.28 * state.brake);
+      let aLat = G * Math.tan(state.tip);
+      // What the bars are asking for, against what the tyres can give.
+      // It builds as the bike tips in, full once it is leaned as far as the
+      // tyres allow.
+      const leanCap = Math.min(Math.abs(leanWant), Math.atan(grip / G));
+      const demand = Math.abs(v * v * kWant) * Math.min(1, Math.abs(state.tip) / Math.max(0.05, leanCap * 0.98));
+      const excess = demand - grip;
+      if (excess > 0) {
+        if (Math.abs(aLat) > grip) aLat = Math.sign(aLat) * grip;
+        // A little over is a skid you can hold; well over and the front goes.
+        state.slip += Math.max(0, excess / grip - 0.06) * SLIDE * dt;
+        scrub = Math.min(excess, 8) * 0.6;
+        // The lean can't go past what the tyres hold.
+        state.tip = Math.atan(aLat / G);
+      } else {
+        state.slip = Math.max(0, state.slip - 1.6 * dt);
+      }
       // Positive steer turns right, which lowers the heading angle in this
       // world (x to the right of the page, z down it).
-      state.yaw -= steer * rate * dt;
-      // Left alone, the bike settles along the trail rather than into a tree.
-      state.yaw += clamp(angleDelta(state.yaw, trailYaw), -1, 1) * ALIGN * (1 - Math.abs(steer)) * dt;
+      state.yaw -= (aLat / Math.max(v, 1.5)) * dt;
+      // A light hand: with the bars centred the bike drifts back in line
+      // with the trail rather than into a tree.
+      const centred = 1 - Math.min(1, Math.abs(state.bar) * 2.5);
+      state.yaw += clamp(angleDelta(state.yaw, trailYaw), -0.7, 0.7) * ASSIST * centred * dt;
+      const driftWant = excess > 0.3 ? -Math.sign(aLat) * Math.min(0.42, 0.12 + state.slip * 0.35) : 0;
+      state.drift += (driftWant - state.drift) * damp(6, dt);
+      if (state.slip > 1) {
+        if (crash('Washed out')) events.push({ type: 'crash', reason: state.crashed });
+        return events;
+      }
     } else {
-      const spin = -steer * SPIN_RATE * dt;
-      state.yaw += spin;
-      state.airSpin += spin;
-      state.maxSpin = Math.max(state.maxSpin, Math.abs(state.airSpin));
-      if (input.pedal) state.noHand += dt;
-      if (input.brake) state.dip += dt;
-      // The bike follows its arc; tipping the nose down steepens it.
-      const arc = clamp(Math.atan2(state.vy, Math.max(state.v, 3)) * 0.6, -0.45, 0.35) + 0.06;
-      state.nose += ((input.brake ? arc - 0.5 : arc) - state.nose) * damp(7, dt);
+      // Left and right throw the bike sideways under you; let go and it
+      // swings back straight, or round the rest of the way past half a turn.
+      // A skip over a crest is too short for that: the arrows stay on the
+      // bars until the bike has really left the ground.
+      const armed = state.fromLip || state.popped || state.airTime > 0.2;
+      if (steer !== 0 && armed) {
+        state.whipVel += (-steer * WHIP_RATE - state.whipVel) * damp(7, dt);
+        state.whip += state.whipVel * dt;
+      } else {
+        const home = Math.round(state.whip / TAU) * TAU;
+        const before = state.whip;
+        state.whip += (home - state.whip) * damp(5.5, dt);
+        state.whipVel = (state.whip - before) / dt;
+      }
+      // Body English: the hips can still nudge where the bike is heading,
+      // so steering for a bend mid-jump helps rather than only crossing the
+      // bike up; and a jump on a bend carries the bike round with it a little.
+      state.yaw -= steer * AIR_STEER * dt;
+      const landing = sample(state.s + Math.max(2, v * 0.4), tmp2);
+      const toLanding = angleDelta(state.yaw, Math.atan2(landing.tx, landing.tz));
+      state.yaw += clamp(toLanding, -0.5, 0.5) * AIR_ASSIST * dt;
+      state.airSpin = state.whip;
+      state.maxSpin = Math.max(state.maxSpin, Math.abs(state.whip));
+      // The accumulated times score the trick; the live flags pose it.
+      if (pedalKey) state.noHand += dt;
+      if (brakeKey) state.dip += dt;
+      state.handsUp = pedalKey;
+      state.noseDown = brakeKey;
+      // The bike follows its arc; pushing the bars forward dips the nose.
+      const arc = clamp(Math.atan2(state.vy, Math.max(v, 3)) * 0.6, -0.45, 0.35) + 0.06;
+      state.nose += ((brakeKey ? arc - 0.5 : arc) - state.nose) * damp(7, dt);
+      if (armed) state.bar += (0 - state.bar) * damp(6, dt);
+      else state.bar = approach(state.bar, steer, STEER_OUT * dt);
+      state.steerAngle = state.bar * 0.3;
+      state.tip += (0 - state.tip) * damp(2.5, dt);
+      state.drift += (0 - state.drift) * damp(4, dt);
+      state.slip = Math.max(0, state.slip - 2 * dt);
     }
 
     // ---- crouch and pop ------------------------------------------------
+    // Hold to sink into the bike, let go to spring off it. The release is
+    // forgiving around a lip: a little early is held until the lip, a little
+    // late still adds the pop to the jump you are already on.
+    if (state.popBuffer > 0) {
+      state.popBuffer -= dt;
+      if (state.popBuffer <= 0 && !state.air) {
+        // The lip never came: hop where you are.
+        takeOff(Math.max(state.vy, 0) + POP_FLAT * state.popPower);
+        state.popped = true;
+        state.launchS = state.s;
+        events.push({ type: 'launch', landmark: null, popped: true });
+      }
+    }
+    if (state.air && state.lipTime >= 0) state.lipTime += dt;
     if (pop) {
       state.crouch = Math.min(1, state.crouch + dt * 4.5);
       state.crouchHeld = true;
     } else if (state.crouchHeld) {
       state.crouchHeld = false;
+      const power = 0.55 + 0.45 * state.crouch;
+      state.susVel -= 5 * power;
       if (!state.air) {
-        const lip = jumps.find((j) => j.s > state.s - 0.5 && j.s < state.s + 7);
-        takeOff(Math.max(state.vy, 0) + (lip ? POP_LIP : POP_FLAT));
+        const reach = v * (POP_WINDOW + 0.04) + 0.4;
+        const lip = jumps.find((j) => j.s > state.s - 0.2 && j.s - state.s <= reach);
+        if (lip && v > 2) {
+          state.popBuffer = POP_WINDOW + 0.1;
+          state.popPower = power;
+        } else {
+          takeOff(Math.max(state.vy, 0) + POP_FLAT * power);
+          state.popped = true;
+          state.launchS = state.s;
+          events.push({ type: 'launch', landmark: null, popped: true });
+        }
+      } else if (state.fromLip && !state.popped && state.lipTime >= 0 && state.lipTime <= POP_WINDOW) {
+        // Late, but in time: aim for the height an on-time pop would have
+        // reached, a little less the later it is.
+        const goal = (state.lipVy + POP_LIP * power) ** 2 / (2 * GRAVITY) * (1 - 0.25 * (state.lipTime / POP_WINDOW));
+        const above = state.y - state.lipY;
+        state.vy = Math.max(state.vy + 1, Math.sqrt(2 * GRAVITY * Math.max(0, goal - above)));
         state.popped = true;
-        state.launchS = state.s;
-        events.push({ type: 'launch', landmark: lip || null, popped: true });
+        events.push({ type: 'launch', landmark: null, popped: true });
       }
     }
 
     // ---- speed ---------------------------------------------------------
-    const off = Math.abs(state.d) - halfWidth;
-    state.rough = off > 0 ? Math.min(1, off / 2.2) : 0;
     const slope = (sample(state.s + 1.2, tmp2).h - sample(state.s - 1.2, tmp2).h) / 2.4;
     let a = 0;
+    let pushing = 0;
+    state.sprint = false;
     if (!state.air) {
       a -= 9.8 * slope;
-      a -= 0.25 + 0.022 * state.v;
-      if (input.brake) a -= 13;
-      else {
-        // The rider keeps pedalling unless told to brake; the pedal key is
-        // for the extra push on the straights.
-        if (state.v < 10.5) a += 2.8 * (1 - state.v / 10.5);
-        if (input.pedal && state.v < 13) a += 1.6 * (1 - state.v / 13);
+      a -= 0.25 + 0.022 * v;
+      if (v > 0.5) a -= BRAKE * state.brake;
+      const canPedal = state.brake < 0.25 && !pop;
+      if (canPedal && pedalKey && v < SPRINT) {
+        // Out of the saddle: the push comes in strokes, strongest with a
+        // crank level and forward.
+        const stroke = Math.cos(state.pedal);
+        pushing = 3.8 * (1 - v / SPRINT) * (0.55 + 0.9 * stroke * stroke);
+        state.sprint = true;
+      } else if (canPedal && v < CRUISE) {
+        // Seated, spinning along.
+        pushing = 2.6 * (1 - v / CRUISE);
       }
+      a += pushing;
       a -= 7 * state.rough;
+      a -= scrub;
       // Pumping: crouch through the back of a roller and it pays speed back.
       if (state.crouch > 0.5 && slope < -0.04) a += 3.2;
     } else {
       a -= 0.15;
     }
-    state.v = clamp(state.v + a * dt, input.brake && !state.air ? 0.4 : 1.2, MAX_SPEED);
+    state.v = clamp(v + a * dt, state.brake > 0.5 && !state.air ? 0.4 : 1.2, MAX_SPEED);
     state.stats.maxSpeed = Math.max(state.stats.maxSpeed, state.v);
 
     // ---- move ----------------------------------------------------------
@@ -340,11 +569,27 @@ export function createRide(world) {
       for (const j of jumps) {
         if (prevS < j.s && state.s >= j.s) {
           const rise = (sample(j.s, tmp2).h - sample(j.s - 1.2, tmp2).h) / 1.2;
-          takeOff(Math.max(state.vy, 0) + Math.max(1.4, state.v * Math.max(rise, 0.12) * 1.15) + (pop ? 1.2 : 0));
+          // The ramp turns speed upward; the lip's kick adds a little more.
+          let vy = Math.max(1.4, state.vy, state.v * Math.max(rise, 0.12)) * 1.12;
+          state.lipVy = vy;
+          state.lipY = state.y;
+          let popped = false;
+          if (state.popBuffer > 0) {
+            // Released just before the lip: the big one.
+            vy += POP_LIP * state.popPower;
+            state.popBuffer = 0;
+            popped = true;
+          } else if (pop) {
+            // Still crouched: the lip is soaked up, unless you let go soon.
+            vy *= SOAK;
+          }
+          takeOff(vy);
           state.launchS = j.s;
           state.fromLip = true;
+          state.popped = popped;
+          state.lipTime = 0;
           state.stats.jumps += 1;
-          events.push({ type: 'launch', landmark: j, popped: false });
+          events.push({ type: 'launch', landmark: j, popped });
           break;
         }
       }
@@ -354,15 +599,24 @@ export function createRide(world) {
     const ground = state.ground;
     if (!state.air) {
       const vyGround = (ground - state.y) / Math.max(dt, 1e-4);
+      const before = state.vy;
+      // A lip coming up does its own launching, and the ramp's speed upward
+      // is carried into it rather than lost to the drop just past it.
+      const lipNear = jumps.some((j) => j.s > state.s - 0.1 && j.s - state.s < 1.5);
       state.vy += (clamp(vyGround, -9, 8) - state.vy) * 0.45;
+      if (lipNear) state.vy = Math.max(state.vy, before);
+      // The ground pushing up compresses the fork.
+      state.susVel += Math.max(0, state.vy - before) * 0.12;
       // Look a few centimetres ahead: only a real lip throws the bike.
       const look = 0.06;
       const ax = state.x + Math.sin(state.yaw) * state.v * look;
       const az = state.z + Math.cos(state.yaw) * state.v * look;
       const ahead = world.groundAt(ax, az);
       const ballistic = state.y + state.vy * look - 0.5 * GRAVITY * look * look;
-      if (state.v > 3.5 && ahead < ballistic - 0.1) {
-        takeOff(Math.max(state.vy, 0));
+      if (state.v > 3.5 && !lipNear && ahead < ballistic - 0.1) {
+        // Over a crest: the bike carries on along the line it was on.
+        takeOff(state.vy);
+        state.susVel += 3.5;
         state.launchS = state.s;
         state.fromLip = false;
       } else {
@@ -371,25 +625,30 @@ export function createRide(world) {
     }
     if (state.air) {
       state.airTime += dt;
-      state.vy -= GRAVITY * dt;
+      state.vy -= (state.vy > 0 ? GRAVITY : FALL_GRAVITY) * dt;
       state.y += state.vy * dt;
       state.pending = Math.round(state.airTime * 100);
       if (state.y <= ground) {
-        const impact = -state.vy;
         const airTime = state.airTime;
         const landSlope = (sample(state.s + 1.2, tmp2).h - sample(state.s - 1.2, tmp2).h) / 2.4;
+        // What the wheels feel is the speed into the slope, not straight down:
+        // landing on a downslope is soft, landing on the flat is not.
+        const impact = Math.max(0, -(state.vy - landSlope * state.v) / Math.sqrt(1 + landSlope * landSlope));
         const spin = wrap(state.airSpin);
         const cased = state.fromLip && state.s - state.launchS < 5.5 && airTime > 0.18;
         state.y = ground;
-        state.vy = 0;
+        // Rolling on down the landing, not stopped dead on it.
+        state.vy = state.v * landSlope;
         state.air = false;
         state.crouch = Math.min(1, impact / 8);
+        state.susVel += 1 + impact * 0.5;
+        state.diveVel -= impact * 0.05;
         if (airTime >= 0.18) {
-          if (Math.abs(spin) > 0.55) {
+          if (Math.abs(spin) > 0.6) {
             if (crash('Landed sideways')) events.push({ type: 'crash', reason: state.crashed });
             return events;
           }
-          if (impact > 13) {
+          if (impact > 14.5) {
             if (crash('Flat landing')) events.push({ type: 'crash', reason: state.crashed });
             return events;
           }
@@ -407,22 +666,30 @@ export function createRide(world) {
           if (state.noHand > 0.3) tricks.push({ name: 'No-hander', points: 120 });
           if (state.dip > 0.2 && mismatch < 0.4) tricks.push({ name: 'Nose dip', points: 80 });
           if (airTime > 1.3) tricks.push({ name: 'Big air', points: 200 });
-          const clean = !cased && impact < 9.5 && mismatch < 0.6 && Math.abs(spin) < 0.25;
+          const clean = !cased && impact < 10 && mismatch < 0.6 && Math.abs(spin) < 0.25;
           const grade = cased ? 'Cased' : clean ? 'Clean' : 'Sketchy';
           const base = Math.round(airTime * 100) + tricks.reduce((sum, t) => sum + t.points, 0);
           const points = Math.round(base * (grade === 'Clean' ? state.combo : grade === 'Sketchy' ? 0.5 : 0));
           state.score += points;
           state.stats.airTime += airTime;
           state.stats.tricks += tricks.length;
+          // Whatever crossed-up angle is left kicks the bike that way.
+          state.yaw += spin * 0.35;
+          state.drift = spin * 0.6;
           if (grade === 'Clean') {
             state.stats.clean += 1;
             state.combo = Math.min(3, state.combo + 0.5);
+            // Matched to a downslope, a landing gives speed back.
+            if (landSlope < -0.08) state.v = Math.min(MAX_SPEED, state.v + 0.8);
           } else if (grade === 'Cased') {
             state.combo = 1;
-            state.v *= 0.72;
+            state.v *= 0.7;
+            state.wobble = 1;
+            state.susVel += 3;
           } else {
             state.combo = 1;
-            state.v *= 0.9;
+            state.v *= 0.86;
+            state.wobble = 0.75;
           }
           state.stats.lines.push({ type: 'air', s: state.s, d: state.d, airTime, grade });
           events.push({ type: 'land', grade, points, airTime, tricks, impact });
@@ -455,6 +722,7 @@ export function createRide(world) {
             }
           } else {
             state.v *= 0.5;
+            state.susVel += 2;
             events.push({ type: 'bump' });
           }
           break;
@@ -470,13 +738,32 @@ export function createRide(world) {
     if (state.crashed) return events;
 
     // ---- pose for the renderer -----------------------------------------
-    const leanTarget = clamp((state.v * steer * 0.09) + (here.k * state.v * state.v) / 9.8 * 0.8, -0.6, 0.6);
-    state.lean += ((state.air ? state.lean : leanTarget) - state.lean) * damp(7, dt);
+    const wobble = Math.sin(state.time * 15) * 0.14 * state.wobble;
+    state.lean += ((state.air ? state.tip : state.tip + wobble) - state.lean) * damp(state.air ? 3 : 14, dt);
     const pitchTarget = state.air ? state.nose : Math.atan(slope);
     state.pitch += (pitchTarget - state.pitch) * damp(state.air ? 8 : 10, dt);
-    if (!state.air && !input.brake) state.pedal += state.v * dt * 1.5;
     state.wheel += (state.v * dt) / 0.36;
-    if (!pop) state.crouch = Math.max(state.air ? 0.4 : 0, state.crouch - dt * 3.2);
+    if (pushing > 0) {
+      state.pedal += state.v * dt * CADENCE;
+    } else {
+      // Freewheeling: the cranks come level, or outside foot down when the
+      // bike is laid over in a corner.
+      let rest = 0;
+      if (!state.air && Math.abs(state.tip) > 0.3) rest = state.tip > 0 ? Math.PI / 2 : -Math.PI / 2;
+      const base = rest === 0 ? Math.round(state.pedal / Math.PI) * Math.PI : rest + Math.round((state.pedal - rest) / TAU) * TAU;
+      state.pedal += (base - state.pedal) * damp(7, dt);
+    }
+    state.drive += ((state.sprint ? 1 : pushing > 0 ? 0.35 : 0) - state.drive) * damp(6, dt);
+    // Seated to spin along, up out of the saddle for everything else.
+    const sit = !state.air && !state.sprint && pushing > 0 && state.crouch < 0.2 && state.rough === 0;
+    state.seated += ((sit ? 1 : 0) - state.seated) * damp(sit ? 2.5 : 6, dt);
+    if (!pop) state.crouch = Math.max(state.air ? 0.35 : 0, state.crouch - dt * (state.air ? 2 : 3.6));
+    const susTarget = Math.min(1, state.crouch * 0.75) + state.brake * 0.12 + (state.air ? -0.12 : 0);
+    const diveTarget = state.air ? 0 : -0.075 * state.brake * Math.min(1, state.v / 3) + 0.025 * state.drive;
+    springs(dt, susTarget, diveTarget);
+    if (!state.air && state.rough > 0) state.susVel += Math.sin(state.s * 9.1) * state.rough * 30 * dt;
+    // The tyre noise follows the ground; a slide or a locked brake adds to it.
+    state.rough = Math.max(state.rough, Math.min(0.8, state.slip * 0.9 + state.brake * Math.min(1, state.v / 12) * 0.35));
 
     // ---- landmarks and the finish --------------------------------------
     while (state.passed < landmarks.length && landmarks[state.passed].s <= state.s) {

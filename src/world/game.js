@@ -43,6 +43,10 @@ export function createGame(stage, input, hooks = {}) {
   let shake = 0;
   let roll = 0;
   let crashClock = 0;
+  // The camera without its bumps: shake and the landing drop sit on top.
+  const camBase = new THREE.Vector3();
+  let drop = 0;
+  let dropVel = 0;
 
   function setPhase(next) {
     phase = next;
@@ -84,11 +88,17 @@ export function createGame(stage, input, hooks = {}) {
     const st = ride.state;
     const p = ride.sample(st.s, tmpA);
     const ahead = ride.sample(Math.min(ride.length, st.s + 8 + st.v * 0.5), tmpB);
-    camHeading += angleDelta(camHeading, Math.atan2(p.tx, p.tz)) * damp(4.2, dt);
+    // Sit behind the bike rather than behind the trail, but not so far that
+    // a slide or a run wide swings the trail out of view.
+    const trailYaw = Math.atan2(p.tx, p.tz);
+    const want = trailYaw + clamp(angleDelta(trailYaw, st.yaw), -0.45, 0.45) * 0.6;
+    camHeading += angleDelta(camHeading, want) * damp(st.air ? 2.5 : 4.2, dt);
     const dx = Math.sin(camHeading);
     const dz = Math.cos(camHeading);
     // A tall screen shows less to the sides, so stand further back on one.
-    const back = (camera.aspect < 1 ? 5.4 : 4.1) + clamp(st.v / 15, 0, 1) * 1.1;
+    // Speed pulls the camera back and up, so there is more trail to read.
+    const fast = clamp((st.v - 4) / 11, 0, 1);
+    const back = (camera.aspect < 1 ? 5.2 : 3.9) + fast * 0.8;
     const cx = st.x - dx * back;
     const cz = st.z - dz * back;
     // Keep the lens out of the hillside between it and the rider.
@@ -98,17 +108,18 @@ export function createGame(stage, input, hooks = {}) {
       floor = Math.max(floor, world.heightAt(st.x - dx * back * f, st.z - dz * back * f) - 0.4);
     }
     const lift = clamp((st.y - st.ground) * 0.35, 0, 1.6);
-    out.pos.set(cx, Math.max(st.y + 1.5 + lift, floor + 1.1), cz);
+    out.pos.set(cx, Math.max(st.y + 1.4 + fast * 0.35 + lift, floor + 1.1), cz);
     out.target.set(ahead.x, Math.max(ahead.h, st.y - 0.5) + 0.75, ahead.z);
     // A tall screen needs a wider lens to keep the trail in view.
-    out.fov = (camera.aspect < 1 ? 74 : 60) + clamp(st.v / 16, 0, 1) * 9;
+    out.fov = (camera.aspect < 1 ? 74 : 60) + fast * 8;
     return out;
   }
 
   function placeRider() {
     const st = ride.state;
     rider.group.position.set(st.x, st.y, st.z);
-    rider.group.rotation.y = st.yaw;
+    // A slide shows as the back of the bike stepping out.
+    rider.group.rotation.y = st.yaw + (st.crashed ? 0 : st.drift || 0);
     rider.update({
       pedal: st.pedal,
       lean: st.lean,
@@ -118,10 +129,18 @@ export function createGame(stage, input, hooks = {}) {
       speed: st.v,
       wheel: st.wheel,
       air: st.air,
-      noHand: st.air && st.noHand > 0.05,
-      dip: st.air && st.dip > 0.05,
+      noHand: st.air && Boolean(st.handsUp),
+      dip: st.air && Boolean(st.noseDown),
       crash: st.crashed ? st.crashTime : -1,
       ground: st.ground,
+      steer: st.steerAngle,
+      bar: st.bar,
+      sus: st.sus,
+      dive: st.dive,
+      whip: st.air ? st.whip : 0,
+      seated: st.seated,
+      drive: st.drive,
+      brake: st.brake,
     });
     blob.visible = true;
     blob.position.set(st.x, st.ground + 0.09, st.z);
@@ -165,6 +184,7 @@ export function createGame(stage, input, hooks = {}) {
       if (p >= 1) {
         stage.setState({ rise: 1, reveal: 1, ink: 1, pop: 1 });
         rider.group.scale.setScalar(1);
+        camBase.copy(camera.position);
         setPhase('ride');
         hooks.onRideStart?.();
       }
@@ -181,9 +201,14 @@ export function createGame(stage, input, hooks = {}) {
           shake = 1;
           hooks.onCrash?.(ev.reason);
         } else if (ev.type === 'splash') hooks.onSplash?.();
-        else if (ev.type === 'launch') hooks.onLaunch?.(ev);
-        else if (ev.type === 'land') {
-          shake = Math.max(shake, clamp(ev.impact / 11, 0.15, 0.9));
+        else if (ev.type === 'launch') {
+          // A pop kicks the camera up a touch.
+          if (ev.popped) dropVel += 0.9;
+          hooks.onLaunch?.(ev);
+        } else if (ev.type === 'land') {
+          // The camera takes the landing too: it drops, then comes back.
+          shake = Math.max(shake, clamp(ev.impact / 12, 0.12, 0.8));
+          dropVel -= clamp(ev.impact * 0.32, 0.6, 4.2);
           hooks.onLand?.(ev);
         } else if (ev.type === 'bump') {
           shake = Math.max(shake, 0.35);
@@ -214,7 +239,14 @@ export function createGame(stage, input, hooks = {}) {
       } else {
         chasePose(dt, chase);
       }
-      camera.position.lerp(chase.pos, damp(phase === 'finished' ? 2.2 : phase === 'crashed' ? 2 : 8, dt));
+      // Follow closely while riding: a loose follow trails further behind
+      // the faster the bike goes.
+      camBase.lerp(chase.pos, damp(phase === 'finished' ? 2.2 : phase === 'crashed' ? 2 : 13, dt));
+      // The drop is a spring: down on a landing, back up with a little bounce.
+      dropVel += (-drop * 70 - dropVel * 9) * dt;
+      drop = clamp(drop + dropVel * dt, -0.6, 0.35);
+      camera.position.copy(camBase);
+      camera.position.y += drop - (phase === 'ride' ? (st.sus || 0) * 0.08 : 0);
       look.lerp(chase.target, damp(10, dt));
       const fov = lerp(camera.fov, chase.fov, damp(4, dt));
       if (Math.abs(fov - camera.fov) > 0.01) {
@@ -225,14 +257,17 @@ export function createGame(stage, input, hooks = {}) {
       // With the finish page on the right of a wide screen, turn the lens so
       // the rider stands clear of it.
       if (phase === 'finished' && camera.aspect > 1.25) camera.rotateY(-0.42);
-      // Lean with the bike and rattle on the landings.
-      roll += (clamp(-st.lean * 0.4, -0.3, 0.3) - roll) * damp(6, dt);
+      // Lean a little with the bike, and rattle on landings and rough ground.
+      roll += (clamp(-st.lean * 0.22, -0.16, 0.16) - roll) * damp(5, dt);
       camera.rotateZ(roll);
-      if (shake > 0.01) {
-        camera.position.x += (Math.random() - 0.5) * shake * 0.35;
-        camera.position.y += (Math.random() - 0.5) * shake * 0.3;
-        shake *= Math.exp(-9 * dt);
+      const rumble = phase === 'ride' && !st.air ? st.rough * 0.25 + clamp((st.v - 9) / 12, 0, 1) * 0.06 : 0;
+      const jolt = shake + rumble;
+      if (jolt > 0.01) {
+        camera.position.x += (Math.random() - 0.5) * jolt * 0.3;
+        camera.position.y += (Math.random() - 0.5) * jolt * 0.26;
+        camera.rotateZ((Math.random() - 0.5) * jolt * 0.02);
       }
+      shake *= Math.exp(-8 * dt);
       hudClock += dt;
       if (hudClock > 0.05) {
         hudClock = 0;
@@ -308,6 +343,9 @@ export function createGame(stage, input, hooks = {}) {
       camHeading = Math.atan2(world.trail.tx[0], world.trail.tz[0]);
       chasePose(0.016, chase);
       camera.position.copy(chase.pos);
+      camBase.copy(chase.pos);
+      drop = 0;
+      dropVel = 0;
       look.copy(chase.target);
       setPhase('ride');
       hooks.onRideStart?.();

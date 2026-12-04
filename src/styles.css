@@ -910,14 +910,47 @@ textarea:focus-visible {
 
 .touch-steer {
   display: flex;
-  gap: 12px;
+  gap: 8px;
 }
+
+/* Right thumb: pop is the big one in the corner, brake to its left and
+   pedal above it, each a short reach from where the thumb rests. */
+.touch-act {
+  display: grid;
+  grid-template-columns: auto auto;
+  grid-template-rows: auto auto;
+  gap: 8px;
+  align-items: end;
+  justify-items: end;
+}
+
+.touch-act .pedal {
+  grid-column: 2;
+  grid-row: 1;
+  width: 60px;
+  height: 60px;
+  font-size: 14px;
+}
+
+.touch-act .brake {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.touch-act .pop {
+  grid-column: 2;
+  grid-row: 2;
+  width: 90px;
+  height: 90px;
+  font-size: 18px;
+}
+
 
 .touch button {
   pointer-events: auto;
   appearance: none;
-  width: 78px;
-  height: 78px;
+  width: 74px;
+  height: 74px;
   border-radius: 50%;
   border: 2px solid var(--ink);
   background: rgba(243, 234, 216, 0.86);
@@ -940,6 +973,27 @@ textarea:focus-visible {
 .touch button.brake.is-down {
   background: var(--pencil);
   color: var(--paper);
+}
+
+/* A narrow phone held upright: both thumbs still need their own side. */
+@media (max-width: 400px) {
+  .touch button {
+    width: 64px;
+    height: 64px;
+    font-size: 14px;
+  }
+
+  .touch-act .pedal {
+    width: 54px;
+    height: 54px;
+    font-size: 13px;
+  }
+
+  .touch-act .pop {
+    width: 80px;
+    height: 80px;
+    font-size: 16px;
+  }
 }
 
 @media (pointer: coarse) {
