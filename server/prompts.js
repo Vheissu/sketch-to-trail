@@ -55,6 +55,7 @@ What to return:
    - x, y: the point on the trail the feature refers to (where its leader stroke or symbol meets the line),
    - label_x, label_y: where the word itself is written.
    Ignore words that are not about the trail.
+   Walk the trail from START to FINISH and list the landmarks in the order the trail reaches them. The x, y of a landmark is the spot on the line beside its own symbol or leader stroke: never a spot further along the trail, and never the position of the word. A label written in the margin belongs to the stretch of trail it points at, not to the nearest end of the trail.
 4. title: a short name for the trail taken from the page if there is one, otherwise something plain and descriptive.
 
 Set usable to false and list the specific problems when the sketch cannot be ridden as one course: more than one separate route, a trail with a gap in it, no start mark, no finish mark, or a trail whose direction cannot be told. Write each problem as a short sentence telling the rider what to fix, for example "There are two separate trails; draw one continuous line from start to finish." Keep problems empty when the sketch is fine.

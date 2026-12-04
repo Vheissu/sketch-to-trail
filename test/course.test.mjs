@@ -184,3 +184,24 @@ test('a landmark that is really the finish mark is dropped', () => {
   assert.equal(course.landmarks[0].type, 'jump');
   assert.ok(warnings.some((w) => /marks the route/.test(w)));
 });
+
+test('a mark anchored to the finish while its word sits mid-trail is moved', () => {
+  // The word is written beside the middle of the trail, but the mark came
+  // back on the finish. It belongs where the word points.
+  const { course, warnings } = normaliseCourse({
+    aspect: 1.45,
+    route: [
+      { x: 0.1, y: 0.5 },
+      { x: 0.3, y: 0.2 },
+      { x: 0.6, y: 0.2 },
+      { x: 0.9, y: 0.5 },
+      { x: 0.6, y: 0.8 },
+      { x: 0.3, y: 0.8 },
+      { x: 0.2, y: 0.6 },
+    ],
+    landmarks: [{ type: 'tree', label: 'trees', x: 0.2, y: 0.6, lx: 0.62, ly: 0.22 }],
+  });
+  const tree = course.landmarks[0];
+  assert.ok(tree.t > 0.15 && tree.t < 0.6, `tree at ${tree.t}`);
+  assert.ok(warnings.some((w) => /points at/.test(w)));
+});

@@ -215,11 +215,12 @@ export function buildPath(course, opts = {}) {
    * Nearest point on the path. `d` is the signed lateral offset in image
    * heights, positive to the rider's right.
    */
-  path.project = (px, py) => {
+  path.project = (px, py, from = 0, to = path.length) => {
     let best = Infinity;
     let bestS = 0;
     let bestD = 0;
     for (let i = 0; i < n; i++) {
+      if (s[i + 1] < from || s[i] > to) continue;
       const ax = xs[i];
       const ay = ys[i];
       const bx = xs[i + 1];
@@ -423,6 +424,20 @@ export function normaliseCourse(raw, opts = {}) {
       continue;
     }
     t = clamp(t, 0.03, 0.97);
+    const wordAt = isNum(lm.lx) && isNum(lm.ly) ? clampToPage(fixCoordinateScale([{ x: lm.lx, y: lm.ly }]).points[0]) : null;
+    if (wordAt && (t < 0.05 || t > 0.95)) {
+      // A mark that lands on the start or the finish while its word is
+      // written well away from it has been anchored to the wrong end of the
+      // trail. Move it to the stretch of trail its word is nearest to.
+      const end = path.at(t * path.length);
+      if (Math.hypot(wordAt.x * aspect - end.x, wordAt.y - end.y) > 0.1) {
+        const inner = path.project(wordAt.x * aspect, wordAt.y, 0.1 * path.length, 0.9 * path.length);
+        if (inner.dist < 0.16) {
+          t = inner.s / path.length;
+          warnings.push(`Moved the ${type} mark to the stretch of trail its label points at.`);
+        }
+      }
+    }
     if (isNum(lm.lx) && isNum(lm.ly)) {
       // The word itself may sit away from the mark it points at.
       const fixed = fixCoordinateScale([{ x: lm.lx, y: lm.ly }]);

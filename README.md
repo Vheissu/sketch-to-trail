@@ -52,9 +52,27 @@ course that was drawn from it, and `public/maps/index.json` lists them.
 | | Desktop | Touch |
 |---|---|---|
 | Steer | Left and right arrows, or A and D | Left and Right buttons |
-| Brake | Down arrow, S or Space | Brake button |
+| Brake | Down arrow or S | Brake button |
+| Crouch, then pop | Hold Space, let go | Pop button |
 | Pedal harder | Up arrow or W | |
 | Restart | R | Restart |
+
+In the air, left and right whip the bike round, up takes your hands off the
+bars and down tips the nose for a steep landing. Straighten up before you
+touch down.
+
+## Riding
+
+The bike is not on rails. You steer it, gravity and pedalling set the pace,
+and the drawn trail is only there to be followed. A corner taken faster than
+the tyres hold runs wide. Run off the dirt for more than a moment, hit a tree
+or a rock, land sideways or flat, and you crash: the rider is thrown, the
+run's combo is gone, and you start again from the last landmark you passed.
+
+Air time and tricks score, and a clean landing builds a combo. The finish
+page stamps a medal against par (gold under 90% of par, silver under par,
+bronze under 115%) and marks every crash and every jump on a redrawn route.
+Your best time for each bundled trail is kept in the browser.
 
 ## How it works
 
@@ -73,9 +91,13 @@ course that was drawn from it, and `public/maps/index.json` lists them.
   rider did not name stays exactly where it was.
 - **Building the trail.** `src/world/terrain.js` turns the course into a
   heightfield with the trail cut into it, plus the creek, bridge, jumps, drops,
-  trees and rocks. The ride physics live in `src/world/ride.js`.
+  trees and rocks. The ride physics live in `src/world/ride.js`, and
+  `src/world/autopilot.js` is a simple test rider that follows the line.
 - **Drawing it.** Three.js renders the page, the watercolour hills, the
-  hatching and the ink outlines. `src/world/stage.js` holds the shaders.
+  hatching and the ink outlines. `src/world/stage.js` holds the shaders and
+  `src/world/ink.js` is the pass that inks the silhouettes and lays the paper
+  over the frame. `src/world/audio.js` makes the tyre, wind and landing noise
+  with WebAudio; there are no sound files.
 
 ## Checking it
 
@@ -90,6 +112,10 @@ live interpretation, refuses an ambiguous one, applies the scripted edit and
 rides the result. Without a key it checks the bundled trails, the controls,
 the error paths and the phone layout. Screenshots are written to
 `test/artifacts/`.
+
+The check drives the ride with the test rider, which you can also switch on
+in the browser console with `__sketchToTrail.setAutopilot(true)`. One check
+turns it off and makes sure a run with no input never reaches the finish.
 
 ## The sketches
 
