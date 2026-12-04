@@ -4,10 +4,12 @@
 import * as THREE from 'three';
 import { clamp, lerp, smoothstep, easeInOut, damp, angleDelta } from '../util/math.js';
 import { createRide } from './ride.js';
+import { createAutopilot } from './autopilot.js';
 import { loadPhoto } from './stage.js';
 
 const TRANSFORM_SECONDS = 5.6;
 const FOV_PAGE = 40;
+const RESPAWN_AFTER = 1.35;
 
 const pose = () => ({ pos: new THREE.Vector3(), target: new THREE.Vector3(), fov: FOV_PAGE });
 
@@ -29,6 +31,8 @@ export function createGame(stage, input, hooks = {}) {
 
   let world = null;
   let ride = null;
+  let autopilot = null;
+  let auto = false;
   let phase = 'idle';
   let clock = 0;
   let transformT = 0;
@@ -36,6 +40,9 @@ export function createGame(stage, input, hooks = {}) {
   let lastFrame = 0;
   let raf = 0;
   let hudClock = 0;
+  let shake = 0;
+  let roll = 0;
+  let crashClock = 0;
 
   function setPhase(next) {
     phase = next;
@@ -76,36 +83,45 @@ export function createGame(stage, input, hooks = {}) {
   function chasePose(dt, out) {
     const st = ride.state;
     const p = ride.sample(st.s, tmpA);
-    const ahead = ride.sample(Math.min(ride.length, st.s + 11), tmpB);
-    camHeading += angleDelta(camHeading, Math.atan2(p.tx, p.tz)) * damp(3.4, dt);
+    const ahead = ride.sample(Math.min(ride.length, st.s + 8 + st.v * 0.5), tmpB);
+    camHeading += angleDelta(camHeading, Math.atan2(p.tx, p.tz)) * damp(4.2, dt);
     const dx = Math.sin(camHeading);
     const dz = Math.cos(camHeading);
-    const back = 6.9;
+    // A tall screen shows less to the sides, so stand further back on one.
+    const back = (camera.aspect < 1 ? 5.4 : 4.1) + clamp(st.v / 15, 0, 1) * 1.1;
     const cx = st.x - dx * back;
     const cz = st.z - dz * back;
-    const floor = world.heightAt(cx, cz);
-    out.pos.set(cx, Math.max(st.y + 2.75, floor + 1.7), cz);
-    out.target.set(ahead.x, Math.max(ahead.h, st.y - 1.2) + 0.9, ahead.z);
+    // Keep the lens out of the hillside between it and the rider.
+    let floor = world.heightAt(cx, cz);
+    for (let k = 1; k <= 4; k++) {
+      const f = k / 5;
+      floor = Math.max(floor, world.heightAt(st.x - dx * back * f, st.z - dz * back * f) - 0.4);
+    }
+    const lift = clamp((st.y - st.ground) * 0.35, 0, 1.6);
+    out.pos.set(cx, Math.max(st.y + 1.5 + lift, floor + 1.1), cz);
+    out.target.set(ahead.x, Math.max(ahead.h, st.y - 0.5) + 0.75, ahead.z);
     // A tall screen needs a wider lens to keep the trail in view.
-    out.fov = (camera.aspect < 1 ? 74 : 58) + clamp(st.v / 14, 0, 1) * 9;
+    out.fov = (camera.aspect < 1 ? 74 : 60) + clamp(st.v / 16, 0, 1) * 9;
     return out;
   }
 
-  function placeRider(dt) {
+  function placeRider() {
     const st = ride.state;
-    const p = ride.sample(st.s, tmpA);
     rider.group.position.set(st.x, st.y, st.z);
-    rider.group.rotation.y = Math.atan2(p.tx, p.tz) + st.psi;
-    const tumble = st.crashed ? Math.min(1.5, st.crashTime * 5) : 0;
+    rider.group.rotation.y = st.yaw;
     rider.update({
       pedal: st.pedal,
-      lean: st.crashed ? 1.15 : st.lean,
-      pitch: st.crashed ? 0.1 : st.pitch,
+      lean: st.lean,
+      pitch: st.pitch,
       crouch: st.crouch,
       time: clock,
       speed: st.v,
       wheel: st.wheel,
-      tumble,
+      air: st.air,
+      noHand: st.air && st.noHand > 0.05,
+      dip: st.air && st.dip > 0.05,
+      crash: st.crashed ? st.crashTime : -1,
+      ground: st.ground,
     });
     blob.visible = true;
     blob.position.set(st.x, st.ground + 0.09, st.z);
@@ -145,7 +161,7 @@ export function createGame(stage, input, hooks = {}) {
       camera.fov = current.fov;
       camera.updateProjectionMatrix();
       camera.lookAt(look);
-      placeRider(dt);
+      placeRider();
       if (p >= 1) {
         stage.setState({ rise: 1, reveal: 1, ink: 1, pop: 1 });
         rider.group.scale.setScalar(1);
@@ -153,30 +169,52 @@ export function createGame(stage, input, hooks = {}) {
         hooks.onRideStart?.();
       }
     } else if (phase === 'ride' || phase === 'crashed' || phase === 'finished') {
-      const events = ride.step(dt, input.read());
+      const events = ride.step(dt, auto && autopilot ? autopilot() : input.read());
       for (const ev of events) {
         if (ev.type === 'landmark') hooks.onLandmark?.(ev.landmark);
         else if (ev.type === 'finish') {
           setPhase('finished');
-          hooks.onFinish?.({ time: ev.time });
+          hooks.onFinish?.({ time: ev.time, score: ev.score, stats: ev.stats });
         } else if (ev.type === 'crash') {
           setPhase('crashed');
+          crashClock = 0;
+          shake = 1;
           hooks.onCrash?.(ev.reason);
         } else if (ev.type === 'splash') hooks.onSplash?.();
-        else if (ev.type === 'land') hooks.onLand?.(ev);
+        else if (ev.type === 'launch') hooks.onLaunch?.(ev);
+        else if (ev.type === 'land') {
+          shake = Math.max(shake, clamp(ev.impact / 11, 0.15, 0.9));
+          hooks.onLand?.(ev);
+        } else if (ev.type === 'bump') {
+          shake = Math.max(shake, 0.35);
+          hooks.onBump?.();
+        }
       }
-      placeRider(dt);
+      if (phase === 'crashed') {
+        crashClock += dt;
+        if (crashClock > RESPAWN_AFTER) {
+          ride.respawn();
+          setPhase('ride');
+          hooks.onRespawn?.();
+        }
+      }
+      placeRider();
+      const st = ride.state;
       if (phase === 'finished') {
-        // A slow orbit once the rider has rolled to a stop.
-        const st = ride.state;
-        const a = camHeading + Math.PI + st.finishTime * 0.22;
-        chase.pos.set(st.x + Math.sin(a) * 9.5, st.y + 3.4, st.z + Math.cos(a) * 9.5);
-        chase.target.set(st.x, st.y + 1.0, st.z);
-        chase.fov = 52;
+        // Once the rider has rolled to a stop, look back at them from ahead
+        // so the finish gate stands behind them.
+        const a = camHeading + 0.7 + Math.min(0.25, st.finishTime * 0.04);
+        chase.pos.set(st.x + Math.sin(a) * 7.6, st.y + 1.9, st.z + Math.cos(a) * 7.6);
+        chase.target.set(st.x, st.y + 1.25, st.z);
+        chase.fov = 46;
+        stage.faceFinish(true);
+      } else if (phase === 'crashed') {
+        // Hold the camera where it was and watch it happen.
+        chase.target.set(st.x, st.y + 0.8, st.z);
       } else {
         chasePose(dt, chase);
       }
-      camera.position.lerp(chase.pos, damp(phase === 'finished' ? 2.2 : 8, dt));
+      camera.position.lerp(chase.pos, damp(phase === 'finished' ? 2.2 : phase === 'crashed' ? 2 : 8, dt));
       look.lerp(chase.target, damp(10, dt));
       const fov = lerp(camera.fov, chase.fov, damp(4, dt));
       if (Math.abs(fov - camera.fov) > 0.01) {
@@ -184,15 +222,29 @@ export function createGame(stage, input, hooks = {}) {
         camera.updateProjectionMatrix();
       }
       camera.lookAt(look);
+      // With the finish page on the right of a wide screen, turn the lens so
+      // the rider stands clear of it.
+      if (phase === 'finished' && camera.aspect > 1.25) camera.rotateY(-0.42);
+      // Lean with the bike and rattle on the landings.
+      roll += (clamp(-st.lean * 0.4, -0.3, 0.3) - roll) * damp(6, dt);
+      camera.rotateZ(roll);
+      if (shake > 0.01) {
+        camera.position.x += (Math.random() - 0.5) * shake * 0.35;
+        camera.position.y += (Math.random() - 0.5) * shake * 0.3;
+        shake *= Math.exp(-9 * dt);
+      }
       hudClock += dt;
       if (hudClock > 0.05) {
         hudClock = 0;
-        const st = ride.state;
         hooks.onHud?.({
           progress: clamp(st.s / ride.length, 0, 1),
           time: st.time,
           speed: st.v,
           air: st.air,
+          pending: st.pending,
+          score: st.score,
+          combo: st.combo,
+          crashes: st.stats.crashes,
           landmarks: ride.landmarks,
           s: st.s,
         });
@@ -208,10 +260,20 @@ export function createGame(stage, input, hooks = {}) {
     get ride() {
       return ride;
     },
+    /** Hand the controls to a simple rider that follows the trail. */
+    setAutopilot(on) {
+      auto = Boolean(on);
+      if (auto && ride && !autopilot) autopilot = createAutopilot(ride, world);
+    },
+    /** Hold the rider on the start line for a countdown. */
+    setReady(seconds) {
+      if (ride) ride.state.ready = seconds;
+    },
     /** Build the scene for a course and show it as a flat page. */
     async load(nextWorld, photoUrl) {
       world = nextWorld;
       ride = createRide(world);
+      autopilot = createAutopilot(ride, world);
       stage.setPhoto(await loadPhoto(photoUrl));
       stage.build(world);
       stage.setState({ rise: 0, reveal: 0, ink: 0, pop: 0 });
@@ -240,6 +302,7 @@ export function createGame(stage, input, hooks = {}) {
     restart() {
       if (!ride) return;
       ride.reset();
+      stage.faceFinish(false);
       stage.setState({ rise: 1, reveal: 1, ink: 1, pop: 1 });
       rider.group.scale.setScalar(1);
       camHeading = Math.atan2(world.trail.tx[0], world.trail.tz[0]);
@@ -253,6 +316,7 @@ export function createGame(stage, input, hooks = {}) {
     resetToPage() {
       if (!world) return;
       ride.reset();
+      stage.faceFinish(false);
       stage.setState({ rise: 0, reveal: 0, ink: 0, pop: 0 });
       rider.group.scale.setScalar(0.0001);
       blob.visible = false;

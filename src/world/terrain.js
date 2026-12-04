@@ -107,11 +107,11 @@ export function buildWorld(course, opts = {}) {
   }
 
   // ---- landmarks --------------------------------------------------------
-  const features = { jumps: [], drops: [], creeks: [], bridges: [], rocks: [], trees: [], hairpins: [], bumps: [] };
+  const features = { jumps: [], drops: [], creeks: [], bridges: [], rocks: [], trees: [], hairpins: [], bumps: [], rollers: [] };
   for (const lm of course.landmarks || []) {
     const s = clamp(lm.t, 0, 1) * lengthM;
     const i = clamp(Math.round(s / T.ds), 0, m);
-    const at = { s, i, x: T.x[i], z: T.z[i], tx: T.tx[i], tz: T.tz[i], id: lm.id, label: lm.label, type: lm.type };
+    const at = { s, i, x: T.x[i], z: T.z[i], tx: T.tx[i], tz: T.tz[i], id: lm.id, label: lm.label, type: lm.type, kind: 'kicker' };
     if (lm.type === 'jump') features.jumps.push(at);
     else if (lm.type === 'drop') features.drops.push(at);
     else if (lm.type === 'creek') features.creeks.push(at);
@@ -120,6 +120,40 @@ export function buildWorld(course, opts = {}) {
     else if (lm.type === 'tree') features.trees.push(at);
     else if (lm.type === 'hairpin') features.hairpins.push(at);
     else if (lm.type === 'ridge' || lm.type === 'viewpoint') features.bumps.push(at);
+  }
+
+  // ---- air on the straights ---------------------------------------------
+  // A drawn trail rarely has enough jumps in it, so the builder adds its own
+  // on the straight stretches: a tabletop every so often and a run of rollers
+  // in between. They keep clear of anything the sketch asked for.
+  const taken = features.jumps.concat(features.drops, features.creeks, features.bridges, features.hairpins, features.rocks)
+    .map((f) => f.s);
+  const clearAt = (s, pad) => taken.every((t) => Math.abs(t - s) > pad);
+  const straightAt = (s) => {
+    const i = clamp(Math.round(s / T.ds), 0, m);
+    for (let k = -8; k <= 8; k++) {
+      const j = clamp(i + k, 0, m);
+      if (Math.abs(T.k[j]) > 0.022) return false;
+    }
+    return true;
+  };
+  let nextTable = 46 + random() * 20;
+  let nextRollers = 22 + random() * 10;
+  for (let s = 26; s < lengthM - 34; s += 2) {
+    if (s >= nextTable && straightAt(s) && clearAt(s, 17)) {
+      const i = clamp(Math.round(s / T.ds), 0, m);
+      features.jumps.push({ s, i, x: T.x[i], z: T.z[i], tx: T.tx[i], tz: T.tz[i], id: `T${features.jumps.length + 1}`, label: 'tabletop', type: 'jump', kind: 'tabletop' });
+      taken.push(s);
+      nextTable = s + 70 + random() * 25;
+      nextRollers = s + 30;
+      s += 20;
+    } else if (s >= nextRollers && straightAt(s) && clearAt(s, 13)) {
+      const i = clamp(Math.round(s / T.ds), 0, m);
+      features.rollers.push({ s, i, x: T.x[i], z: T.z[i], tx: T.tx[i], tz: T.tz[i], kind: 'rollers' });
+      taken.push(s, s + 15);
+      nextRollers = s + 34 + random() * 14;
+      s += 18;
+    }
   }
 
   // ---- hills ------------------------------------------------------------
@@ -199,11 +233,30 @@ export function buildWorld(course, opts = {}) {
   }
   for (const j of features.jumps) {
     const lip = j.s;
-    for (let i = Math.max(0, j.i - 10); i <= Math.min(m, j.i + 20); i++) {
+    const top = j.kind === 'tabletop' ? 2.0 : 2.4;
+    const run = j.kind === 'tabletop' ? 7.5 : 8.5;
+    j.landS = lip + (j.kind === 'tabletop' ? 9 : 6.5);
+    for (let i = Math.max(0, j.i - 12); i <= Math.min(m, j.i + 26); i++) {
       const s = T.s[i];
-      if (s <= lip) h[i] += 1.75 * Math.pow(clamp((s - (lip - 8.5)) / 8.5, 0, 1), 1.7);
-      else if (s <= lip + 4.5) h[i] -= 1.3 * Math.sin((Math.PI * (s - lip)) / 4.5);
-      else h[i] += 1.05 * (1 - smoothstep(0, 1, (s - (lip + 4.5)) / 12));
+      if (s <= lip) {
+        h[i] += top * Math.pow(clamp((s - (lip - run)) / run, 0, 1), 1.7);
+      } else if (j.kind === 'tabletop') {
+        // A flat top to land on, then a ramp down.
+        h[i] += top * (1 - smoothstep(0, 1, (s - (lip + 4)) / 7));
+      } else if (s <= lip + 5.5) {
+        h[i] -= 1.7 * Math.sin((Math.PI * (s - lip)) / 5.5);
+      } else {
+        h[i] += 1.5 * (1 - smoothstep(0, 1, (s - (lip + 5.5)) / 13));
+      }
+    }
+  }
+  for (const r of features.rollers) {
+    for (let i = Math.max(0, r.i - 8); i <= Math.min(m, r.i + 26); i++) {
+      const s = T.s[i];
+      for (let k = 0; k < 3; k++) {
+        const u = (s - (r.s + k * 7.5)) / 7.5;
+        if (Math.abs(u) < 0.5) h[i] += 0.85 * Math.pow(Math.cos(u * Math.PI), 2);
+      }
     }
   }
   for (const d of features.drops) {
@@ -259,28 +312,32 @@ export function buildWorld(course, opts = {}) {
     }
     out.i = bi;
     out.dist = Math.sqrt(best);
-    out.d = -(T.x[bi] - x) * T.tz[bi] + (T.z[bi] - z) * T.tx[bi];
+    // Positive to the rider's right, the same way the ride measures it.
+    out.d = -(x - T.x[bi]) * T.tz[bi] + (z - T.z[bi]) * T.tx[bi];
     return out;
   };
 
   const trailHeightAt = (i, d) => T.h[i] + T.bank[i] * clamp(d, -halfWidth - 1.5, halfWidth + 1.5);
 
-  const distToCreek = (x, z) => {
+  const distToCreekOne = (c, x, z) => {
     let best = Infinity;
-    for (const c of creeks) {
-      for (let k = 0; k < c.points.length - 1; k++) {
-        const a = c.points[k];
-        const b = c.points[k + 1];
-        const vx = b.x - a.x;
-        const vz = b.z - a.z;
-        const len2 = vx * vx + vz * vz || 1e-9;
-        const w = clamp(((x - a.x) * vx + (z - a.z) * vz) / len2, 0, 1);
-        const d2 = (x - a.x - vx * w) ** 2 + (z - a.z - vz * w) ** 2;
-        if (d2 < best) best = d2;
-      }
+    for (let k = 0; k < c.points.length - 1; k++) {
+      const a = c.points[k];
+      const b = c.points[k + 1];
+      const vx = b.x - a.x;
+      const vz = b.z - a.z;
+      const len2 = vx * vx + vz * vz || 1e-9;
+      const w = clamp(((x - a.x) * vx + (z - a.z) * vz) / len2, 0, 1);
+      const d2 = (x - a.x - vx * w) ** 2 + (z - a.z - vz * w) ** 2;
+      if (d2 < best) best = d2;
     }
     return Math.sqrt(best);
-n  };
+  };
+  const distToCreek = (x, z) => {
+    let best = Infinity;
+    for (const c of creeks) best = Math.min(best, distToCreekOne(c, x, z));
+    return best;
+  };
 
   // ---- heightfield ------------------------------------------------------
   const nx = Math.ceil((maxX - minX) / CELL);
@@ -298,11 +355,16 @@ n  };
         hh = lerp(hh, trailHeightAt(near.i, near.d), w);
       }
       if (creeks.length) {
-        const dc = distToCreek(x, z);
-        if (dc < 11) {
-          const bed = creeks.reduce((acc, c) => (dc < 11 ? c.bed : acc), 0);
-          hh = Math.min(hh, lerp(bed, hh, smoothstep(2.4, 9.5, dc)));
+        let dc = Infinity;
+        let bed = 0;
+        for (const c of creeks) {
+          const d = distToCreekOne(c, x, z);
+          if (d < dc) {
+            dc = d;
+            bed = c.bed;
+          }
         }
+        if (dc < 11) hh = Math.min(hh, lerp(bed, hh, smoothstep(2.4, 9.5, dc)));
       }
       H[iz * (nx + 1) + ix] = hh;
     }
@@ -351,13 +413,17 @@ n  };
   const addProp = (kind, x, z, scale, collide) => {
     const n = nearestTrail(x, z, {});
     const radius = kind === 'tree' ? 0.55 * scale : 0.75 * scale;
-    // Nothing may sit on the centre line: a rider who never touches the
-    // controls has to be able to finish the run.
-    if (n.i >= 0 && Math.abs(n.d) < radius + 0.6) return null;
+    // Trees stand off the dirt altogether, so the trail can always be read
+    // and ridden. Rocks may sit on it, but only where they leave a lane wide
+    // enough to steer through.
+    if (n.i >= 0) {
+      const need = kind === 'tree' ? halfWidth + 0.3 : radius + 0.7;
+      if (Math.abs(n.d) < need) return null;
+    }
     const item = { kind, x, z, scale, rot: random() * Math.PI * 2, s: n.i >= 0 ? T.s[n.i] : -1, d: n.d, dist: n.dist };
     props[kind === 'tree' ? 'trees' : 'rocks'].push(item);
     if (collide && n.i >= 0 && n.dist < halfWidth + 6) {
-      colliders.push({ s: item.s, d: item.d, r: radius, kind });
+      colliders.push({ s: item.s, d: item.d, x, z, r: radius, kind });
     }
     return item;
   };
@@ -367,7 +433,7 @@ n  };
       const s = t.s + (random() - 0.5) * 34;
       const i = clamp(Math.round(s / T.ds), 0, m);
       const side = k % 2 === 0 ? 1 : -1;
-      const off = halfWidth + 0.9 + random() * 4.2;
+      const off = k % 5 === 2 ? halfWidth + 0.5 + random() * 0.6 : halfWidth + 1.1 + random() * 4.2;
       addProp('tree', T.x[i] - T.tz[i] * side * off, T.z[i] + T.tx[i] * side * off, 0.8 + random() * 0.7, true);
     }
   }
@@ -376,8 +442,8 @@ n  };
       const s = r.s + (random() - 0.5) * 22;
       const i = clamp(Math.round(s / T.ds), 0, m);
       const side = k % 2 === 0 ? 1 : -1;
-      // A few sit on the edge of the trail so there is a line to pick.
-      const off = k % 3 === 0 ? halfWidth + 0.15 + random() * 0.5 : halfWidth + 0.7 + random() * 2.6;
+      // Some sit on the trail itself, so there is a line to pick.
+      const off = k % 4 === 1 ? 0.5 + random() * 1.0 : k % 3 === 0 ? halfWidth + 0.15 + random() * 0.5 : halfWidth + 0.7 + random() * 2.6;
       addProp('rock', T.x[i] - T.tz[i] * side * off, T.z[i] + T.tx[i] * side * off, 0.55 + random() * 0.4, true);
     }
   }

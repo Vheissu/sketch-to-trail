@@ -10,7 +10,8 @@ const KEYS = {
   ArrowDown: 'brake',
   s: 'brake',
   S: 'brake',
-  ' ': 'brake',
+  ' ': 'pop',
+  Spacebar: 'pop',
   ArrowUp: 'pedal',
   w: 'pedal',
   W: 'pedal',
@@ -18,7 +19,7 @@ const KEYS = {
 
 export function createInput() {
   const held = new Set();
-  const touch = { left: false, right: false, brake: false, pedal: false };
+  const touch = { left: false, right: false, brake: false, pedal: false, pop: false };
   const listeners = { restart: [], any: [] };
 
   const onKeyDown = (e) => {
@@ -67,6 +68,7 @@ export function createInput() {
         steer: (on('right') ? 1 : 0) - (on('left') ? 1 : 0),
         brake: on('brake'),
         pedal: on('pedal'),
+        pop: on('pop'),
       };
     },
     onRestart(fn) {

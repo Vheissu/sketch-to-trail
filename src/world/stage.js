@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { makeNoise } from '../util/noise.js';
 import { createRider } from './rider.js';
+import { createInk } from './ink.js';
 
 THREE.ColorManagement.enabled = false;
 
@@ -75,8 +76,9 @@ function terrainMaterial(photo) {
       uPaper: { value: col(PALETTE.paper) },
       uInk: { value: col(PALETTE.ink) },
       uSky: { value: col(PALETTE.sky) },
-      uFogNear: { value: 140 },
-      uFogFar: { value: 420 },
+      uFogNear: { value: 260 },
+      uFogFar: { value: 900 },
+      uLight: { value: new THREE.Vector3(-0.5, 1, 0.35).normalize() },
     },
     vertexShader: /* glsl */ `
       attribute float aHeight;
@@ -101,6 +103,7 @@ function terrainMaterial(photo) {
       uniform float uReveal;
       uniform vec3 uPaper;
       uniform vec3 uInk;
+      uniform vec3 uLight;
       varying vec3 vWorld;
       varying vec3 vNormalW;
       varying vec2 vPage;
@@ -110,8 +113,7 @@ function terrainMaterial(photo) {
       void main() {
         vec2 uv = vPage;
         float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
-        float grain = vnoise(vWorld.xz * 5.0) * 0.6 + vnoise(vWorld.xz * 19.0) * 0.4;
-        vec3 paper = uPaper * (0.955 + 0.075 * grain);
+        vec3 paper = uPaper;
         vec3 photo = mix(paper, texture2D(uPhoto, vec2(uv.x, 1.0 - uv.y)).rgb, inside);
 
         // Uneven watercolour washes, banded by height with a wandering edge.
@@ -119,36 +121,53 @@ function terrainMaterial(photo) {
         float band = vH + (warp - 0.5) * 11.0;
         float t1 = smoothstep(-5.0, 1.5, band);
         float t2 = smoothstep(3.0, 9.5, band);
-        vec3 washLow = vec3(0.63, 0.73, 0.51);
-        vec3 washMid = vec3(0.83, 0.77, 0.52);
-        vec3 washHigh = vec3(0.80, 0.64, 0.52);
+        vec3 washLow = vec3(0.62, 0.76, 0.52);
+        vec3 washMid = vec3(0.86, 0.79, 0.52);
+        vec3 washHigh = vec3(0.84, 0.63, 0.52);
         vec3 wash = mix(mix(washLow, washMid, t1), washHigh, t2);
-        float density = 0.5 + 0.5 * fbm(vWorld.xz * 0.085 + 11.0);
-        vec3 painted = mix(paper, wash, 0.66 * density);
+        // Brush marks: the pigment is thicker in some strokes than others.
+        float strokes = fbm(vec2(vWorld.x * 0.06 + vWorld.z * 0.02, vWorld.z * 0.21) + 11.0);
+        float density = 0.42 + 0.58 * fbm(vWorld.xz * 0.085 + 11.0);
+        vec3 painted = mix(paper, wash, clamp(0.6 * density + 0.26 * strokes, 0.0, 0.86));
         // Pigment gathers at the edge of each wash.
         float rim = smoothstep(0.02, 0.1, t1) * (1.0 - smoothstep(0.1, 0.34, t1)) + smoothstep(0.02, 0.1, t2) * (1.0 - smoothstep(0.1, 0.34, t2));
-        painted -= rim * 0.055;
+        painted -= rim * 0.085;
 
-        float slope = 1.0 - vNormalW.y;
-        painted *= 1.0 - slope * 0.42;
+        // Three tones of light, cut hard like a poster.
+        vec3 N = normalize(vNormalW);
+        float ndl = dot(N, uLight);
+        float lit = smoothstep(0.38, 0.92, ndl);
+        float tone = mix(lit, floor(lit * 3.0 + 0.5) / 3.0, 0.85);
+        // Shadow is a thinner wash of the same pigment, not a darker one, so
+        // the hills stay the colour of the paper they are painted on.
+        painted = mix(paper, painted, mix(0.72, 1.0, tone));
 
         float dist = length(vWorld - cameraPosition);
-        float near = 1.0 - smoothstep(45.0, 150.0, dist);
+        float near = 1.0 - smoothstep(150.0, 380.0, dist);
 
-        // Loose graphite contours.
-        float ch = vH / 3.6 + (warp - 0.5) * 0.9;
-        float cw = clamp(fwidth(ch), 0.004, 0.05);
-        float contour = 1.0 - smoothstep(0.018, 0.018 + cw, abs(fract(ch) - 0.5));
-        painted = mix(painted, uInk, contour * 0.24 * near);
+        // Loose graphite contours, a couple of pixels wide at any distance,
+        // dropped where the slope is too steep to resolve them.
+        float ch = vH / 2.0 + (warp - 0.5) * 0.8;
+        float cfw = fwidth(ch);
+        float cw = clamp(cfw, 0.002, 0.08);
+        float contour = (1.0 - smoothstep(cw * 0.5, cw * 1.5, abs(fract(ch) - 0.5))) * (1.0 - smoothstep(0.14, 0.34, cfw));
+        painted = mix(painted, uInk, contour * 0.5 * near);
 
-        // Hatching on the hillsides, cross-hatched where it is steep.
-        float h1 = dot(vWorld.xz, vec2(0.7071, 0.7071)) * 1.15 + fbm(vWorld.xz * 0.22) * 2.2;
-        float h2 = dot(vWorld.xz, vec2(-0.7071, 0.7071)) * 1.15 + fbm(vWorld.xz * 0.22 + 9.0) * 2.2;
-        float w1 = clamp(fwidth(h1), 0.01, 0.1);
-        float w2 = clamp(fwidth(h2), 0.01, 0.1);
-        float hatchA = (1.0 - smoothstep(0.1, 0.1 + w1, abs(fract(h1) - 0.5))) * smoothstep(0.035, 0.16, slope);
-        float hatchB = (1.0 - smoothstep(0.1, 0.1 + w2, abs(fract(h2) - 0.5))) * smoothstep(0.16, 0.34, slope);
-        painted = mix(painted, uInk, max(hatchA, hatchB) * 0.3 * near);
+        // Hatching where the light is off the surface, cross-hatched where it
+        // is darkest or the hill is steep. The lines keep a pencil width at
+        // any distance.
+        float slope = 1.0 - N.y;
+        float need = max(1.0 - tone, smoothstep(0.1, 0.42, slope));
+        float h1 = dot(vWorld.xz, vec2(0.7071, 0.7071)) * 1.5 + fbm(vWorld.xz * 0.2) * 2.4;
+        float h2 = dot(vWorld.xz, vec2(-0.7071, 0.7071)) * 1.5 + fbm(vWorld.xz * 0.2 + 9.0) * 2.4;
+        float f1 = fwidth(h1);
+        float f2 = fwidth(h2);
+        float w1 = clamp(f1, 0.01, 0.5);
+        float w2 = clamp(f2, 0.01, 0.5);
+        // Lines thinner than a pixel are dropped rather than left to shimmer.
+        float hatchA = (1.0 - smoothstep(0.08, 0.08 + w1, abs(fract(h1) - 0.5))) * smoothstep(0.22, 0.5, need) * (1.0 - smoothstep(0.18, 0.42, f1));
+        float hatchB = (1.0 - smoothstep(0.08, 0.08 + w2, abs(fract(h2) - 0.5))) * smoothstep(0.55, 0.85, need) * (1.0 - smoothstep(0.18, 0.42, f2));
+        painted = mix(painted, uInk, max(hatchA, hatchB) * 0.26 * near);
 
         vec3 outc = mix(photo, painted, uReveal);
         // A faint ruled edge where the photo sits on the page.
@@ -170,8 +189,8 @@ function trailMaterial() {
       uInkColor: { value: col(PALETTE.ink) },
       uDirt: { value: col('#d9c7a2') },
       uSky: { value: col(PALETTE.sky) },
-      uFogNear: { value: 140 },
-      uFogFar: { value: 420 },
+      uFogNear: { value: 260 },
+      uFogFar: { value: 900 },
       uProgress: { value: 1 },
     },
     vertexShader: /* glsl */ `
@@ -182,7 +201,10 @@ function trailMaterial() {
       varying vec2 vUv;
       varying vec3 vWorld;
       void main() {
-        vec3 p = aCentre + aOffset * mix(0.16, 1.0, uInk);
+        // The ribbon is a pencil line at first, then widens into the trail,
+        // and tapers away at both ends.
+        float taper = smoothstep(0.0, 0.03, uv.y) * smoothstep(0.0, 0.03, 1.0 - uv.y);
+        vec3 p = aCentre + aOffset * mix(0.16, 1.0, uInk) * mix(0.3, 1.0, taper);
         p.y *= uRise;
         vUv = uv;
         vWorld = p;
@@ -202,15 +224,20 @@ function trailMaterial() {
       void main() {
         float across = abs(vUv.x - 0.5) * 2.0;
         float grain = vnoise(vWorld.xz * 2.6);
-        float fine = vnoise(vWorld.xz * 4.5);
+        float fine = vnoise(vWorld.xz * 7.5);
         // The traced route: a red pencil line with a little tooth.
         vec3 pencil = mix(uPencil, vec3(0.93, 0.9, 0.84), 0.22) * (0.84 + 0.26 * grain);
         pencil = mix(pencil, vec3(0.93, 0.9, 0.84), step(0.86, fine) * 0.35);
-        // The trail: packed dirt with an inked edge and a worn line down the middle.
-        vec3 dirt = mix(uDirt, uDirt * 0.8, grain);
-        float edge = smoothstep(0.76, 0.98, across + (fine - 0.5) * 0.045);
-        vec3 trail = mix(dirt, uInkColor, edge * 0.9);
-        trail = mix(trail, uInkColor, (1.0 - smoothstep(0.0, 0.16, across)) * 0.22);
+        // The trail: stippled dirt between two pencil lines, with a ghost of
+        // the red route still showing down the middle.
+        vec3 dirt = mix(uDirt, uDirt * 0.82, grain);
+        dirt = mix(dirt, uInkColor, step(0.86, fine) * 0.14);
+        float wob = (vnoise(vWorld.xz * 1.9) - 0.5) * 0.07 + (fine - 0.5) * 0.03;
+        float px = clamp(fwidth(across), 0.004, 0.2);
+        float edge = 1.0 - smoothstep(px * 0.8, px * 1.9, abs(across + wob - 0.9));
+        float inner = (1.0 - smoothstep(px, px * 2.2, abs(across + wob - 0.8))) * 0.22;
+        vec3 trail = mix(dirt, uInkColor, max(edge, inner));
+        trail = mix(trail, uPencil, (1.0 - smoothstep(0.0, 0.07, across)) * 0.2);
         vec3 outc = mix(pencil, trail, smoothstep(0.15, 0.85, uInk));
         gl_FragColor = vec4(applyFade(outc, vWorld), 1.0);
       }
@@ -230,8 +257,8 @@ function waterMaterial() {
       uOpacity: { value: 0 },
       uRise: { value: 0 },
       uSky: { value: col(PALETTE.sky) },
-      uFogNear: { value: 140 },
-      uFogFar: { value: 420 },
+      uFogNear: { value: 260 },
+      uFogFar: { value: 900 },
     },
     vertexShader: /* glsl */ `
       uniform float uRise;
@@ -271,16 +298,18 @@ function deskMaterial() {
     uniforms: {
       uDesk: { value: col(PALETTE.desk) },
       uSky: { value: col(PALETTE.sky) },
-      uFogNear: { value: 30 },
-      uFogFar: { value: 230 },
+      uFogNear: { value: 140 },
+      uFogFar: { value: 700 },
       uPage: { value: new THREE.Vector2(1, 1) },
       uMargin: { value: 1 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vWorld;
       void main() {
-        vWorld = position;
-        gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0);
+        // The desk lies flat in the world, so the mesh transform matters.
+        vec4 world = modelMatrix * vec4(position, 1.0);
+        vWorld = world.xyz;
+        gl_Position = projectionMatrix * viewMatrix * world;
       }
     `,
     fragmentShader: /* glsl */ `
@@ -291,6 +320,9 @@ function deskMaterial() {
       ${NOISE_GLSL}
       ${FOG_GLSL}
       void main() {
+        // The hills dip below the desk in creek beds, so the desk is cut away
+        // under the page; otherwise it shows through as a slab of board.
+        if (abs(vWorld.x) < uPage.x * 0.5 && abs(vWorld.z) < uPage.y * 0.5) discard;
         float grain = vnoise(vWorld.xz * 0.11) * 0.7 + vnoise(vWorld.xz * 0.45) * 0.3;
         vec3 c = uDesk * (0.97 + 0.05 * grain);
         // The page casts a soft shadow on the desk.
@@ -304,87 +336,120 @@ function deskMaterial() {
   });
 }
 
-function labelTexture(text, { size = 96, font = 'Reenie Beanie', rotate = -0.03 } = {}) {
-  const pad = 28;
+function canvasTexture(w, h, draw) {
   const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-  const fontSpec = `${size}px "${font}", "Kalam", cursive`;
-  ctx.font = fontSpec;
-  const w = Math.ceil(ctx.measureText(text).width) + pad * 2;
-  const h = size + pad * 1.5;
   canvas.width = w;
   canvas.height = h;
-  ctx.font = fontSpec;
-  ctx.textBaseline = 'middle';
-  // A torn paper tag with a pencil outline.
-  ctx.fillStyle = PALETTE.paper;
-  ctx.strokeStyle = PALETTE.ink;
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.roundRect(4, 4, w - 8, h - 8, 10);
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = PALETTE.ink;
-  ctx.save();
-  ctx.translate(w / 2, h / 2 + size * 0.04);
-  ctx.rotate(rotate);
-  ctx.fillText(text, 0, 0);
-  ctx.restore();
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.anisotropy = 4;
-  return { texture: tex, aspect: w / h };
-}
-
-function bannerTexture(text) {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = PALETTE.paper;
-  ctx.fillRect(0, 0, 512, 128);
-  ctx.strokeStyle = PALETTE.ink;
-  ctx.lineWidth = 6;
-  ctx.strokeRect(5, 5, 502, 118);
-  ctx.fillStyle = PALETTE.ink;
-  ctx.font = '700 78px "Kalam", cursive';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text, 256, 68);
+  draw(canvas.getContext('2d'), w, h);
   const tex = new THREE.CanvasTexture(canvas);
   tex.anisotropy = 4;
   return tex;
 }
 
-function treeGeometry() {
-  const parts = [];
-  const paint = (geo, hex) => {
-    const c = col(hex);
-    const count = geo.attributes.position.count;
-    const colors = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) {
-      colors[i * 3] = c.r;
-      colors[i * 3 + 1] = c.g;
-      colors[i * 3 + 2] = c.b;
+/** A strip of torn paper with a word written on it. */
+function labelTexture(text, { size = 96, rotate = -0.03, seed = 1 } = {}) {
+  const { random } = makeNoise(seed);
+  const pad = 34;
+  const fontSpec = `${size}px "Reenie Beanie", "Kalam", cursive`;
+  let width = 0;
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  ctx.font = fontSpec;
+  width = Math.ceil(ctx.measureText(text).width) + pad * 2;
+  const h = Math.ceil(size * 1.35);
+  canvas.width = width;
+  canvas.height = h;
+  ctx.font = fontSpec;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  // Torn edges: a wobbly outline with no stroke, so it reads as paper.
+  ctx.fillStyle = PALETTE.paper;
+  ctx.beginPath();
+  let first = true;
+  const edge = (x0, y0, x1, y1) => {
+    const steps = Math.max(3, Math.round(Math.hypot(x1 - x0, y1 - y0) / 14));
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const x = x0 + (x1 - x0) * t + (random() - 0.5) * 7;
+      const y = y0 + (y1 - y0) * t + (random() - 0.5) * 7;
+      // One continuous outline: only the very first point starts the path.
+      if (first) {
+        ctx.moveTo(x, y);
+        first = false;
+      } else ctx.lineTo(x, y);
     }
-    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    return geo;
   };
-  const trunk = new THREE.CylinderGeometry(0.16, 0.24, 1.5, 6);
-  trunk.translate(0, 0.75, 0);
-  parts.push(paint(trunk, '#7a6650'));
-  const tiers = [
-    [1.25, 1.9, 1.3],
-    [0.98, 1.7, 2.4],
-    [0.66, 1.5, 3.4],
-  ];
-  for (const [r, h, y] of tiers) {
-    const cone = new THREE.ConeGeometry(r, h, 7);
-    cone.translate(0, y + h / 2 - 0.5, 0);
-    parts.push(paint(cone, y > 3 ? '#5f7f52' : '#4f6b45'));
-  }
-  const merged = mergeGeometries(parts.map((g) => g.toNonIndexed()));
-  merged.computeVertexNormals();
-  return merged;
+  edge(8, 10, width - 8, 12);
+  edge(width - 8, 12, width - 10, h - 10);
+  edge(width - 10, h - 10, 10, h - 8);
+  edge(10, h - 8, 8, 10);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = PALETTE.ink;
+  ctx.save();
+  ctx.translate(width / 2, h / 2 + size * 0.04);
+  ctx.rotate(rotate);
+  ctx.fillText(text, 0, 0);
+  ctx.restore();
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.anisotropy = 4;
+  return { texture: tex, aspect: width / h };
+}
+
+/** A scribbled pine on a card, the way the sketches draw them. */
+function pineTexture(seed) {
+  const { random } = makeNoise(seed);
+  return canvasTexture(256, 512, (ctx, w, h) => {
+    const cx = w / 2;
+    const top = h * 0.05;
+    const bottom = h * 0.95;
+    const tiers = 5;
+    const tierY = (t) => top + ((bottom - top) * (t + 1)) / (tiers + 0.7);
+    const tierHalf = (t) => w * 0.42 * ((t + 1) / tiers);
+    ctx.beginPath();
+    ctx.moveTo(cx, top);
+    for (let t = 0; t < tiers; t++) {
+      ctx.lineTo(cx + tierHalf(t), tierY(t));
+      ctx.lineTo(cx + tierHalf(t) * 0.42, tierY(t) - (bottom - top) * 0.035);
+    }
+    ctx.lineTo(cx + w * 0.06, bottom);
+    ctx.lineTo(cx - w * 0.06, bottom);
+    for (let t = tiers - 1; t >= 0; t--) {
+      ctx.lineTo(cx - tierHalf(t) * 0.42, tierY(t) - (bottom - top) * 0.035);
+      ctx.lineTo(cx - tierHalf(t), tierY(t));
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#eef1e3';
+    ctx.fill();
+    // A green wash, uneven, inside the shape.
+    ctx.save();
+    ctx.clip();
+    ctx.filter = 'blur(7px)';
+    ctx.globalAlpha = 0.62;
+    ctx.fillStyle = '#6f8f5a';
+    ctx.fillRect(w * 0.1, top, w * 0.8, bottom - top);
+    ctx.globalAlpha = 0.35;
+    ctx.fillStyle = '#4f6b45';
+    ctx.fillRect(w * 0.45, top, w * 0.45, bottom - top);
+    ctx.restore();
+    // Graphite: a trunk and a stack of chevrons.
+    ctx.strokeStyle = 'rgba(42, 38, 34, 0.9)';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx, bottom);
+    ctx.lineTo(cx, top + 12);
+    for (let t = 0; t < tiers; t++) {
+      const y = tierY(t);
+      const half = tierHalf(t);
+      const j = (random() - 0.5) * 10;
+      ctx.moveTo(cx - half + j, y);
+      ctx.lineTo(cx, y - (bottom - top) * 0.15);
+      ctx.lineTo(cx + half + j, y);
+    }
+    ctx.stroke();
+  });
 }
 
 function rockGeometry(seed) {
@@ -402,22 +467,109 @@ function rockGeometry(seed) {
   return geo;
 }
 
-function inkEdges(mesh, color = PALETTE.ink) {
-  const edges = new THREE.LineSegments(
-    new THREE.EdgesGeometry(mesh.geometry, 30),
-    new THREE.LineBasicMaterial({ color }),
-  );
-  mesh.add(edges);
-  return edges;
+/** Three flat tones, so lit surfaces read as poster colour rather than plastic. */
+function toonRamp() {
+  const ramp = new THREE.DataTexture(new Uint8Array([105, 190, 255]), 3, 1, THREE.RedFormat);
+  ramp.minFilter = THREE.NearestFilter;
+  ramp.magFilter = THREE.NearestFilter;
+  ramp.needsUpdate = true;
+  return ramp;
+}
+
+function arrowTexture() {
+  return canvasTexture(128, 256, (ctx, w, h) => {
+    ctx.strokeStyle = PALETTE.pencil;
+    ctx.lineWidth = 16;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(w / 2, h * 0.9);
+    ctx.lineTo(w / 2, h * 0.18);
+    ctx.moveTo(w * 0.2, h * 0.42);
+    ctx.lineTo(w / 2, h * 0.14);
+    ctx.lineTo(w * 0.8, h * 0.42);
+    ctx.stroke();
+  });
+}
+
+function puffTexture() {
+  return canvasTexture(128, 128, (ctx, w, h) => {
+    ctx.fillStyle = 'rgba(246, 239, 224, 0.92)';
+    ctx.strokeStyle = 'rgba(42, 38, 34, 0.75)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    for (let i = 0; i <= 14; i++) {
+      const a = (i / 14) * Math.PI * 2;
+      const r = w * 0.36 * (1 + 0.16 * Math.sin(a * 3.1));
+      const x = w / 2 + Math.cos(a) * r;
+      const y = h / 2 + Math.sin(a) * r * 0.8;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  });
+}
+
+/** A watercolour sky with a few pencil clouds, painted once. */
+function skyTexture() {
+  const { random } = makeNoise(4242);
+  return canvasTexture(1024, 512, (ctx, w, h) => {
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, '#b9cfd6');
+    g.addColorStop(0.45, '#d9e0d6');
+    g.addColorStop(0.8, '#ece3cf');
+    g.addColorStop(1, '#e8dec8');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+    // Blotches so the wash is not one flat tone.
+    for (let i = 0; i < 40; i++) {
+      const x = random() * w;
+      const y = random() * h * 0.8;
+      const r = 60 + random() * 160;
+      const b = ctx.createRadialGradient(x, y, 0, x, y, r);
+      b.addColorStop(0, random() > 0.5 ? 'rgba(255,252,244,0.22)' : 'rgba(140,170,190,0.16)');
+      b.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = b;
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    // Clouds: a paper-white body with a graphite edge.
+    for (let i = 0; i < 4; i++) {
+      const x = 60 + random() * (w - 260);
+      const y = 40 + random() * (h * 0.42);
+      const s = 0.5 + random() * 0.6;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(s, s);
+      ctx.beginPath();
+      for (let k = 0; k <= 20; k++) {
+        const a = (k / 20) * Math.PI * 2;
+        const r = 46 * (1 + 0.28 * Math.sin(a * 2.0 + i));
+        const px = Math.cos(a) * r * 1.9;
+        const py = Math.sin(a) * r * 0.62;
+        if (k === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(250, 246, 236, 0.85)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(96, 90, 82, 0.5)';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.restore();
+    }
+  });
 }
 
 export function createStage(canvas) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
   renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  renderer.setPixelRatio(pixelRatio);
 
   const scene = new THREE.Scene();
-  scene.background = col(PALETTE.sky);
+  scene.background = skyTexture();
   const camera = new THREE.PerspectiveCamera(42, 1, 0.3, 1200);
   const look = new THREE.Vector3();
   scene.add(new THREE.HemisphereLight(0xfff6e6, 0x8d7f68, 2.1));
@@ -436,6 +588,33 @@ export function createStage(canvas) {
 
   const rider = createRider();
   scene.add(rider.group);
+
+  const ink = createInk(renderer, { ink: PALETTE.ink, paper: PALETTE.paper });
+
+  // Dust: a small pool of scribbled puffs thrown up by landings and brakes.
+  const puffMat = new THREE.SpriteMaterial({ map: puffTexture(), transparent: true, depthWrite: false, opacity: 0 });
+  const puffs = [];
+  for (let i = 0; i < 26; i++) {
+    const sprite = new THREE.Sprite(puffMat.clone());
+    sprite.visible = false;
+    scene.add(sprite);
+    puffs.push({ sprite, life: 0, max: 1, vx: 0, vy: 0, vz: 0, size: 1 });
+  }
+  let puffNext = 0;
+  function puff(x, y, z, count = 4, spread = 1.6) {
+    for (let k = 0; k < count; k++) {
+      const p = puffs[puffNext++ % puffs.length];
+      const a = Math.random() * Math.PI * 2;
+      p.life = 0;
+      p.max = 0.45 + Math.random() * 0.4;
+      p.size = 0.7 + Math.random() * 0.9;
+      p.vx = Math.cos(a) * spread * (0.4 + Math.random());
+      p.vz = Math.sin(a) * spread * (0.4 + Math.random());
+      p.vy = 1.2 + Math.random() * 1.8;
+      p.sprite.position.set(x, y + 0.2, z);
+      p.sprite.visible = true;
+    }
+  }
 
   const shadowTex = (() => {
     const c = document.createElement('canvas');
@@ -459,6 +638,7 @@ export function createStage(canvas) {
   let world = null;
   let built = null;
   let photoTexture = null;
+  let finishBanner = null;
   const state = { rise: 0, reveal: 0, ink: 0, pop: 0 };
 
   function disposeBuilt() {
@@ -477,6 +657,7 @@ export function createStage(canvas) {
       });
     }
     built = null;
+    finishBanner = null;
   }
 
   function buildTerrain(w) {
@@ -618,38 +799,41 @@ export function createStage(canvas) {
   function buildProps(w) {
     const group = new THREE.Group();
     const popItems = [];
-    const dummy = new THREE.Object3D();
+    const ramp = toonRamp();
 
-    const treeGeo = treeGeometry();
-    const treeMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    const treeHull = new THREE.MeshBasicMaterial({ color: PALETTE.ink, side: THREE.BackSide });
+    // Trees are crossed cards with a scribbled pine on them, so they look
+    // drawn from any side.
+    const cardA = new THREE.PlaneGeometry(2.7, 5.4);
+    cardA.translate(0, 2.7, 0);
+    const cardB = cardA.clone();
+    cardB.rotateY(Math.PI / 2);
+    const treeGeo = mergeGeometries([cardA, cardB]);
+    const treeMat = new THREE.MeshBasicMaterial({ map: pineTexture(w.seed), alphaTest: 0.5, side: THREE.DoubleSide });
     const trees = new THREE.InstancedMesh(treeGeo, treeMat, Math.max(1, w.props.trees.length));
-    const treesOutline = new THREE.InstancedMesh(treeGeo, treeHull, Math.max(1, w.props.trees.length));
     const rockGeo = rockGeometry(w.seed);
-    const rockMat = new THREE.MeshLambertMaterial({ color: PALETTE.rock });
+    const rockMat = new THREE.MeshToonMaterial({ color: PALETTE.rock, gradientMap: ramp, flatShading: true });
     const rocks = new THREE.InstancedMesh(rockGeo, rockMat, Math.max(1, w.props.rocks.length));
-    const rocksOutline = new THREE.InstancedMesh(rockGeo, treeHull, Math.max(1, w.props.rocks.length));
-    for (const mesh of [trees, treesOutline, rocks, rocksOutline]) {
+    for (const mesh of [trees, rocks]) {
       mesh.frustumCulled = false;
       group.add(mesh);
     }
 
-    const place = (list, mesh, outline, kind) => {
+    const place = (list, mesh, kind) => {
       list.forEach((p, i) => {
         const y = w.heightAt(p.x, p.z) - 0.05;
         const scale = kind === 'rock' ? [p.scale * 1.15, p.scale * 0.8, p.scale] : [p.scale, p.scale, p.scale];
-        popItems.push({ mesh, outline, index: i, x: p.x, y, z: p.z, rot: p.rot, scale, delay: 0, order: p.s });
+        popItems.push({ mesh, index: i, x: p.x, y, z: p.z, rot: p.rot, scale, delay: 0, order: p.s });
       });
     };
-    place(w.props.trees, trees, treesOutline, 'tree');
-    place(w.props.rocks, rocks, rocksOutline, 'rock');
+    place(w.props.trees, trees, 'tree');
+    place(w.props.rocks, rocks, 'rock');
 
     const T = w.trail;
     const at = (s) => {
       const i = Math.min(T.n - 1, Math.max(0, Math.round(s / T.ds)));
       return { i, x: T.x[i], z: T.z[i], tx: T.tx[i], tz: T.tz[i], y: T.h[i] };
     };
-    const wood = new THREE.MeshLambertMaterial({ color: PALETTE.wood });
+    const wood = new THREE.MeshToonMaterial({ color: PALETTE.wood, gradientMap: ramp });
     const ink = new THREE.MeshBasicMaterial({ color: PALETTE.ink });
     const red = new THREE.MeshBasicMaterial({ color: PALETTE.pencil });
 
@@ -659,6 +843,42 @@ export function createStage(canvas) {
       return m;
     };
 
+    // A red pencil arrow on the ground, pointing at what is coming.
+    const arrowMat = new THREE.MeshBasicMaterial({
+      map: arrowTexture(),
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -6,
+      polygonOffsetUnits: -6,
+    });
+    const arrow = (s) => {
+      const half = 1.1;
+      const len = 2.6;
+      const pos = [];
+      const uv = [];
+      const idx = [];
+      for (let k = 0; k < 2; k++) {
+        const p = at(s + (k === 0 ? -len : 0));
+        for (const side of [-1, 1]) {
+          const x = p.x - p.tz * side * half;
+          const z = p.z + p.tx * side * half;
+          pos.push(x, w.groundAt(x, z) + 0.08, z);
+          uv.push(side > 0 ? 1 : 0, k);
+        }
+      }
+      idx.push(0, 2, 1, 1, 2, 3);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      geo.setIndex(idx);
+      const mesh = new THREE.Mesh(geo, arrowMat);
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 3;
+      group.add(mesh);
+      popItems.push({ object: mesh, delay: 0, order: s, baseY: 0 });
+    };
+
     for (const b of w.bridges) {
       const mid = at((b.s0 + b.s1) / 2);
       const len = b.s1 - b.s0 + 1.5;
@@ -666,7 +886,6 @@ export function createStage(canvas) {
       bridge.position.set(mid.x, b.deck - 0.12, mid.z);
       bridge.rotation.y = Math.atan2(mid.tx, mid.tz);
       const deck = new THREE.Mesh(new THREE.BoxGeometry(b.halfWidth * 2, 0.24, len), wood);
-      inkEdges(deck);
       bridge.add(deck);
       for (const side of [-1, 1]) {
         const rail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, len), ink);
@@ -683,25 +902,24 @@ export function createStage(canvas) {
     }
 
     for (const j of w.features.jumps) {
-      const p = at(j.s);
-      for (const side of [-1, 1]) {
-        const x = p.x - p.tz * side * (w.halfWidth + 0.35);
-        const z = p.z + p.tx * side * (w.halfWidth + 0.35);
-        const y = w.heightAt(x, z);
-        const flag = new THREE.Group();
-        flag.add(pole(x, y, z, 2.3));
-        const cloth = new THREE.Mesh(new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(0, 2.25, 0),
-          new THREE.Vector3(0, 1.75, 0),
-          new THREE.Vector3(0.75, 2.0, 0),
-        ]), new THREE.MeshBasicMaterial({ color: PALETTE.pencil, side: THREE.DoubleSide }));
-        cloth.position.set(x, y, z);
-        cloth.rotation.y = Math.atan2(p.tx, p.tz) - Math.PI / 2;
-        flag.add(cloth);
-        group.add(flag);
-        popItems.push({ object: flag, delay: 0.3, order: j.s, baseY: 0 });
+      // Planks laid up the ramp, so the kicker reads as something built.
+      const run = j.kind === 'tabletop' ? 7.5 : 8.5;
+      const kicker = new THREE.Group();
+      for (let k = 0; k < 6; k++) {
+        const s = j.s - run + ((k + 0.5) * run) / 6;
+        const p = at(s);
+        const slope = Math.atan2(at(s + 0.7).y - at(s - 0.7).y, 1.4);
+        const plank = new THREE.Mesh(new THREE.BoxGeometry(w.halfWidth * 2 - 0.2, 0.09, run / 6 - 0.12), wood);
+        plank.position.set(p.x, p.y + 0.06, p.z);
+        plank.rotation.set(-slope, Math.atan2(p.tx, p.tz), 0, 'YXZ');
+        kicker.add(plank);
       }
+      group.add(kicker);
+      popItems.push({ object: kicker, delay: 0.2, order: j.s, baseY: 0 });
+      arrow(j.s - run - 5);
     }
+    for (const d of w.features.drops) arrow(d.s - 7);
+    for (const c of w.creeks) if (!c.bridged) arrow(c.s - 9);
 
     const gate = (s, text, red2) => {
       const p = at(s);
@@ -712,19 +930,23 @@ export function createStage(canvas) {
         const z = p.z + p.tx * side * span;
         g.add(pole(x, w.heightAt(x, z), z, 3.3, red2 ? red : ink, 0.09));
       }
+      const { texture, aspect } = labelTexture(text, { size: 120, rotate: 0, seed: s });
+      const heightM = 0.85;
       const banner = new THREE.Mesh(
-        new THREE.PlaneGeometry(span * 2, 0.9),
-        new THREE.MeshBasicMaterial({ map: bannerTexture(text), side: THREE.DoubleSide }),
+        new THREE.PlaneGeometry(heightM * aspect, heightM),
+        new THREE.MeshBasicMaterial({ map: texture, transparent: true, alphaTest: 0.4, side: THREE.DoubleSide }),
       );
       banner.position.set(p.x, p.y + 2.75, p.z);
       banner.rotation.y = Math.atan2(p.tx, p.tz) + Math.PI;
+      banner.userData.facing = banner.rotation.y;
       g.add(banner);
       group.add(g);
       popItems.push({ object: g, delay: 0, order: s, baseY: 0 });
-      return p;
+      return { ...p, banner };
     };
-    gate(0.5, 'START', false);
+    gate(Math.min(11, T.length * 0.05), 'START', false);
     const fin = gate(T.length - 0.5, 'FINISH', true);
+    finishBanner = fin.banner;
     // A red pencil cross on the ground at the finish.
     const cross = new THREE.Group();
     for (const rot of [0.6, -0.6]) {
@@ -736,15 +958,15 @@ export function createStage(canvas) {
     group.add(cross);
     popItems.push({ object: cross, delay: 0, order: T.length, baseY: cross.position.y });
 
-    // Handwritten tags above each landmark, as if pinned to the page.
+    // Handwritten tags on torn paper above each landmark.
     const labels = [];
-    for (const lm of w.course.landmarks || []) {
+    for (const lm of (w.course.landmarks || []).filter((l) => l.type !== 'jump' || true)) {
       const p = at(lm.t * T.length);
-      const { texture, aspect } = labelTexture(lm.label);
+      const { texture, aspect } = labelTexture(lm.label, { seed: Math.round(lm.t * 1000) });
       const sprite = new THREE.Sprite(
         new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false, opacity: 0 }),
       );
-      const heightM = 2.3;
+      const heightM = 1.7;
       sprite.scale.set(heightM * aspect, heightM, 1);
       const y = Math.max(p.y, w.heightAt(p.x, p.z));
       sprite.position.set(p.x, y + 5.6, p.z);
@@ -778,15 +1000,12 @@ export function createStage(canvas) {
         dummy.scale.set(item.scale[0] * e, item.scale[1] * e, item.scale[2] * e);
         dummy.updateMatrix();
         item.mesh.setMatrixAt(item.index, dummy.matrix);
-        dummy.scale.multiplyScalar(1.09);
-        dummy.updateMatrix();
-        item.outline.setMatrixAt(item.index, dummy.matrix);
       } else if (item.object) {
         item.object.scale.setScalar(Math.max(0.0001, e));
         item.object.position.y = item.baseY * rise;
       }
     }
-    for (const mesh of [built.trees, built.treesOutline, built.rocks, built.rocksOutline]) {
+    for (const mesh of [built.trees, built.rocks]) {
       mesh.instanceMatrix.needsUpdate = true;
     }
     for (const l of built.labels) {
@@ -815,9 +1034,7 @@ export function createStage(canvas) {
       popItems: props.popItems,
       labels: props.labels,
       trees: props.group.children[0],
-      treesOutline: props.group.children[1],
-      rocks: props.group.children[2],
-      rocksOutline: props.group.children[3],
+      rocks: props.group.children[1],
     };
     applyState();
   }
@@ -860,14 +1077,41 @@ export function createStage(canvas) {
     },
     tick(time) {
       if (built) built.water.userData.material.uniforms.uTime.value = time;
+      const dt = Math.min(0.05, Math.max(0, time - (api._lastTick ?? time)));
+      api._lastTick = time;
+      for (const p of puffs) {
+        if (!p.sprite.visible) continue;
+        p.life += dt;
+        const t = p.life / p.max;
+        if (t >= 1) {
+          p.sprite.visible = false;
+          continue;
+        }
+        p.sprite.position.x += p.vx * dt;
+        p.sprite.position.y += p.vy * dt;
+        p.sprite.position.z += p.vz * dt;
+        p.vy -= 4 * dt;
+        p.sprite.scale.setScalar(p.size * (0.5 + t * 1.3));
+        p.sprite.material.opacity = (1 - t) * 0.85;
+      }
     },
     resize(width, height) {
       renderer.setSize(width, height, false);
+      ink.setSize(width, height, pixelRatio);
       camera.aspect = width / Math.max(1, height);
       camera.updateProjectionMatrix();
     },
+    puff,
+    setInk(v) {
+      ink.uniforms.uInk.value = v;
+    },
+    /** Turn the finish banner round once the rider is past it. */
+    faceFinish(on) {
+      if (!finishBanner) return;
+      finishBanner.rotation.y = finishBanner.userData.facing + (on ? Math.PI : 0);
+    },
     render() {
-      renderer.render(scene, camera);
+      ink.render(scene, camera, performance.now() / 1000);
     },
   };
   return api;
