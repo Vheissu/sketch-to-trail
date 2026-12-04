@@ -271,8 +271,8 @@ function deskMaterial() {
     uniforms: {
       uDesk: { value: col(PALETTE.desk) },
       uSky: { value: col(PALETTE.sky) },
-      uFogNear: { value: 140 },
-      uFogFar: { value: 420 },
+      uFogNear: { value: 30 },
+      uFogFar: { value: 230 },
       uPage: { value: new THREE.Vector2(1, 1) },
       uMargin: { value: 1 },
     },
@@ -291,8 +291,8 @@ function deskMaterial() {
       ${NOISE_GLSL}
       ${FOG_GLSL}
       void main() {
-        float grain = vnoise(vWorld.xz * 0.22) * 0.6 + vnoise(vWorld.xz * 0.9) * 0.4;
-        vec3 c = uDesk * (0.965 + 0.06 * grain);
+        float grain = vnoise(vWorld.xz * 0.11) * 0.7 + vnoise(vWorld.xz * 0.45) * 0.3;
+        vec3 c = uDesk * (0.97 + 0.05 * grain);
         // The page casts a soft shadow on the desk.
         vec2 extent = uPage * 0.5 + vec2(uMargin);
         vec2 q = abs(vWorld.xz) - extent;

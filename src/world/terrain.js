@@ -378,7 +378,7 @@ n  };
       const side = k % 2 === 0 ? 1 : -1;
       // A few sit on the edge of the trail so there is a line to pick.
       const off = k % 3 === 0 ? halfWidth + 0.15 + random() * 0.5 : halfWidth + 0.7 + random() * 2.6;
-      addProp('rock', T.x[i] - T.tz[i] * side * off, T.z[i] + T.tx[i] * side * off, 0.7 + random() * 0.6, true);
+      addProp('rock', T.x[i] - T.tz[i] * side * off, T.z[i] + T.tx[i] * side * off, 0.55 + random() * 0.4, true);
     }
   }
 
