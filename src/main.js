@@ -5,10 +5,14 @@ import { buildWorld } from './world/terrain.js';
 import { createStage } from './world/stage.js';
 import { createGame } from './world/game.js';
 import { createInput } from './world/input.js';
-import { createMap } from './ui/map.js';
+import { createMap, drawRideSummary } from './ui/map.js';
+import { createAudio } from './world/audio.js';
 import * as api from './api.js';
 
 const $ = (sel) => document.querySelector(sel);
+const STORE_KEY = 'sketch-to-trail:v1';
+const PAR_PACE = 9.6; // metres a second a tidy run holds
+
 const els = {
   app: $('#app'),
   intro: $('#intro'),
@@ -23,9 +27,7 @@ const els = {
   sampleBtn: $('#sample-btn'),
   shelf: $('#map-shelf'),
   file: $('#file'),
-  statusNote: $('#status-note'),
   exampleImg: $('#example-img'),
-  callouts: $('#callouts'),
   mapTitle: $('#map-title'),
   mapStatus: $('#map-status'),
   order: $('#ride-order'),
@@ -39,10 +41,22 @@ const els = {
   progressTicks: $('#progress-ticks'),
   progressDot: $('#progress-dot'),
   timer: $('#timer'),
+  delta: $('#delta'),
+  score: $('#score'),
+  combo: $('#combo'),
+  speed: $('#speed'),
+  trick: $('#trick'),
+  countdown: $('#countdown'),
+  crash: $('#crash'),
   caption: $('#caption'),
   hint: $('#controls-hint'),
   restartBtn: $('#restart-btn'),
+  soundBtn: $('#sound-btn'),
   finishTime: $('#finish-time'),
+  finishPar: $('#finish-par'),
+  finishStamp: $('#finish-stamp'),
+  finishMap: $('#finish-map'),
+  finishStats: $('#finish-stats'),
   againBtn: $('#again-btn'),
   editBtn: $('#edit-btn'),
   trailsBtn: $('#trails-btn'),
@@ -64,12 +78,18 @@ const app = {
   toastTimer: 0,
   captionTimer: 0,
   hintTimer: 0,
+  trickTimer: 0,
+  countTimer: 0,
   crashTimer: 0,
   finishTimer: 0,
+  par: 0,
+  best: null,
+  records: {},
 };
 
 const mapView = createMap(els.map);
 const input = createInput();
+const audio = createAudio();
 const stage = createStage(els.stage);
 const game = createGame(stage, input, {
   onPhase(phase) {
@@ -77,21 +97,42 @@ const game = createGame(stage, input, {
   },
   onRideStart() {
     showHud();
+    startCountdown();
   },
   onLandmark(lm) {
     caption(lm.label);
     markTick(lm.id);
   },
   onCrash(reason) {
-    toast(`${reason}. Restarting.`, 1700);
-    clearTimeout(app.crashTimer);
-    app.crashTimer = setTimeout(() => restartRide(), 1500);
+    showCrash(reason);
+    audio.crash();
   },
-  onFinish({ time }) {
+  onRespawn() {
+    hideCrash();
+  },
+  onLand(ev) {
+    showTrick(ev);
+    audio.land(ev.impact);
+    if (ev.points > 0) audio.tick(true);
+    if (ev.impact > 5) stage.puff(game.ride.state.x, game.ride.state.y, game.ride.state.z, 5, 1.8);
+  },
+  onLaunch(ev) {
+    if (ev.popped) caption('pop');
+  },
+  onBump() {
+    stage.puff(game.ride.state.x, game.ride.state.y, game.ride.state.z, 3, 1.2);
+  },
+  onSplash() {
+    audio.splash();
+    stage.puff(game.ride.state.x, game.ride.state.y, game.ride.state.z, 6, 2.2);
+  },
+  onFinish({ time, score, stats }) {
     app.rideTime = time;
+    app.rideScore = score;
+    app.rideStats = stats;
     clearTimeout(app.finishTimer);
     app.finishTimer = setTimeout(() => {
-      els.finishTime.textContent = `You rode it in ${time.toFixed(1)} seconds.`;
+      fillFinish();
       show('finish');
     }, 900);
   },
@@ -100,6 +141,16 @@ const game = createGame(stage, input, {
     els.progressFill.style.width = pct;
     els.progressDot.style.left = pct;
     els.timer.textContent = hud.time.toFixed(1);
+    els.score.textContent = hud.score;
+    els.combo.textContent = hud.combo > 1 ? `x${hud.combo.toFixed(1)}` : '';
+    els.speed.firstElementChild.textContent = Math.round(hud.speed * 3.6);
+    const st = game.ride.state;
+    audio.ride({ speed: hud.speed, air: hud.air, rough: st.rough, water: st.inWater, active: app.screen === 'ride' });
+    if (hud.air && hud.pending > 40) {
+      els.trick.textContent = `${hud.pending}`;
+      els.trick.classList.add('is-live');
+      els.trick.classList.remove('is-banked', 'is-lost');
+    }
   },
 });
 
@@ -112,6 +163,7 @@ function show(screen) {
   els.mapScreen.hidden = screen !== 'map';
   els.hud.hidden = screen !== 'ride';
   els.finish.hidden = screen !== 'finish';
+  if (screen !== 'ride') audio.ride({ active: false });
   if (screen === 'map') requestAnimationFrame(() => mapView.redraw());
 }
 
@@ -142,31 +194,27 @@ function loadImage(url) {
 
 // ------------------------------------------------------------------ intro
 
-function placeCallouts(loaded) {
-  const course = loaded.course;
-  const path = buildPath(course);
-  const mid = path.at(path.length * 0.3);
-  const items = [
-    { p: { x: mid.x / path.aspect, y: mid.y }, text: 'one continuous route', dir: mid.y > 0.6 ? 'down' : 'up' },
-    { p: course.route[0], text: 'start', dir: 'down' },
-    { p: course.route[course.route.length - 1], text: 'finish', dir: 'up' },
-  ];
-  // Point at the label written furthest to the right, clear of the others.
-  const lm = course.landmarks.slice().sort((a, b) => b.lx - a.lx)[0];
-  if (lm) items.push({ p: { x: lm.lx, y: lm.ly }, text: 'handwritten labels', dir: lm.ly < 0.6 ? 'down' : 'up' });
-  els.callouts.innerHTML = '';
-  for (const item of items) {
-    const el = document.createElement('span');
-    const side = item.p.x > 0.55 ? ' left' : '';
-    el.className = `callout ${item.dir}${side}`;
-    el.style.left = `${(item.p.x * 100).toFixed(1)}%`;
-    el.style.top = `${(item.p.y * 100).toFixed(1)}%`;
-    const pin = document.createElement('i');
-    const text = document.createElement('b');
-    text.textContent = item.text;
-    el.append(pin, text);
-    els.callouts.append(el);
+function readRecords() {
+  try {
+    app.records = JSON.parse(localStorage.getItem(STORE_KEY) || '{}') || {};
+  } catch {
+    app.records = {};
   }
+}
+
+function writeRecords() {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(app.records));
+  } catch {
+    // Private browsing: the times just do not persist.
+  }
+}
+
+function medalFor(time, par) {
+  if (time <= par * 0.9) return 'gold';
+  if (time <= par) return 'silver';
+  if (time <= par * 1.15) return 'bronze';
+  return '';
 }
 
 /**
@@ -211,11 +259,15 @@ function renderShelf() {
     const title = document.createElement('span');
     title.className = 'map-card-title';
     title.textContent = map.title;
+    const blurb = document.createElement('span');
+    blurb.className = 'map-card-blurb';
+    blurb.textContent = map.blurb || '';
     const meta = document.createElement('span');
     meta.className = 'map-card-meta';
-    const count = map.landmarks;
-    meta.textContent = count ? `${count} landmark${count === 1 ? '' : 's'}` : 'Plain trail';
-    btn.append(photo, title, meta);
+    const record = app.records[map.slug];
+    meta.textContent = record ? `best ${record.time.toFixed(1)}s` : 'not ridden yet';
+    if (record?.medal) meta.dataset.medal = record.medal;
+    btn.append(photo, title, blurb, meta);
     btn.addEventListener('click', () => {
       runMap(map).catch((err) => toast(err.message, 4000));
     });
@@ -235,7 +287,6 @@ async function loadMaps() {
   renderShelf();
   const loaded = await loadMap(app.featured);
   els.exampleImg.src = loaded.url;
-  placeCallouts(loaded);
 }
 
 // -------------------------------------------------------------------- map
@@ -245,7 +296,7 @@ function setActions(list) {
   for (const item of list) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `btn${item.primary ? ' primary' : ''}`;
+    btn.className = item.primary ? 'btn primary' : 'link-btn';
     btn.textContent = item.label;
     if (item.id) btn.id = item.id;
     btn.addEventListener('click', item.onClick);
@@ -297,7 +348,9 @@ function openMap(mode, data = {}) {
     els.mapStatus.textContent = 'Tracing the route and reading the labels.';
     els.order.innerHTML = '';
     setActions([]);
+    mapView.scan(true);
   } else if (mode === 'traced') {
+    mapView.scan(false);
     els.mapTitle.textContent = app.course.title;
     const count = app.course.landmarks.length;
     const extra = (data.warnings || []).filter(Boolean);
@@ -311,6 +364,7 @@ function openMap(mode, data = {}) {
       { id: 'shelf-btn', label: 'Other trails', onClick: () => show('intro') },
     ]);
   } else if (mode === 'error') {
+    mapView.scan(false);
     els.mapTitle.textContent = data.title || 'That sketch needs a fix';
     els.mapStatus.textContent = data.message;
     els.mapStatus.classList.add('is-error');
@@ -471,6 +525,8 @@ function prepareForModel(canvas) {
 
 async function runMap(map) {
   clearTimeout(app.autoRide);
+  audio.resume();
+  app.slug = map.slug;
   const loaded = await loadMap(map);
   app.image = { url: loaded.url, img: loaded.image, aspect: loaded.aspect, dataUrl: null };
   app.course = loaded.course;
@@ -482,7 +538,13 @@ async function runMap(map) {
   renderOrder(app.course);
   openMap('traced');
   // A bundled trail runs from the opening screen to the finish without
-  // another click. Touching the map cancels it.
+  // another click. The button fills as it counts down; touching the map
+  // cancels it.
+  const rideBtn = document.querySelector('#ride-btn');
+  if (rideBtn) {
+    rideBtn.classList.add('is-counting');
+    rideBtn.addEventListener('animationend', () => rideBtn.classList.remove('is-counting'), { once: true });
+  }
   app.autoRide = setTimeout(() => rideCourse(app.course), 2600);
 }
 
@@ -498,6 +560,62 @@ function showHud() {
   els.hint.classList.remove('is-off');
   clearTimeout(app.hintTimer);
   app.hintTimer = setTimeout(() => els.hint.classList.add('is-off'), 5200);
+  els.trick.textContent = '';
+  els.trick.className = 'trick';
+  els.score.textContent = '0';
+  els.combo.textContent = '';
+  els.delta.textContent = app.par ? `par ${app.par.toFixed(1)}` : '';
+}
+
+/** 3, 2, 1 while the rider waits on the start line. */
+function startCountdown() {
+  clearInterval(app.countTimer);
+  const steps = ['3', '2', '1', 'go'];
+  let i = 0;
+  game.setReady(steps.length * 0.55);
+  const show = () => {
+    els.countdown.textContent = steps[i];
+    els.countdown.classList.remove('is-on');
+    void els.countdown.offsetWidth;
+    els.countdown.classList.add('is-on');
+    audio.tick(i >= steps.length - 1);
+    i += 1;
+    if (i >= steps.length) {
+      clearInterval(app.countTimer);
+      app.countTimer = setTimeout(() => {
+        els.countdown.classList.remove('is-on');
+      }, 500);
+    }
+  };
+  show();
+  app.countTimer = setInterval(show, 550);
+}
+
+function showCrash(reason) {
+  els.crash.textContent = reason;
+  els.crash.hidden = false;
+  els.crash.classList.remove('is-on');
+  void els.crash.offsetWidth;
+  els.crash.classList.add('is-on');
+  // Whatever was in the air is gone.
+  els.trick.classList.add('is-lost');
+  stage.puff(game.ride.state.x, game.ride.state.y, game.ride.state.z, 8, 2.6);
+}
+
+function hideCrash() {
+  els.crash.hidden = true;
+  els.crash.classList.remove('is-on');
+}
+
+function showTrick(ev) {
+  clearTimeout(app.trickTimer);
+  const names = (ev.tricks || []).map((t) => t.name);
+  const label = names.length ? names.join(' + ') : ev.grade === 'Cased' ? 'Cased it' : ev.grade === 'Sketchy' ? 'Sketchy' : 'Air';
+  els.trick.textContent = ev.points > 0 ? `${label}  +${ev.points}` : label;
+  els.trick.className = `trick is-banked${ev.grade === 'Clean' ? '' : ' is-rough'}`;
+  app.trickTimer = setTimeout(() => {
+    els.trick.className = 'trick';
+  }, 1700);
 }
 
 function buildTicks(world) {
@@ -526,10 +644,13 @@ async function rideCourse(course) {
   clearTimeout(app.crashTimer);
   app.course = course;
   app.playable = course;
+  audio.resume();
   show('ride');
   els.hud.hidden = true;
   try {
     const world = buildWorld(course);
+    app.par = world.trail.length / PAR_PACE;
+    app.best = app.slug ? app.records[app.slug] || null : null;
     await game.load(world, app.image.url);
     buildTicks(world);
     game.startTransform();
@@ -538,6 +659,41 @@ async function rideCourse(course) {
     show('map');
     openMap('error', { title: 'Could not build that trail', message: err.message || 'The trail could not be built.', problems: [] });
   }
+}
+
+/** Fill the finish page: time, medal, the run's numbers and the route. */
+function fillFinish() {
+  const time = app.rideTime;
+  const stats = app.rideStats || { airTime: 0, tricks: 0, crashes: 0, maxSpeed: 0, lines: [] };
+  const par = app.par;
+  const medal = medalFor(time, par);
+  els.finishTime.textContent = time.toFixed(1);
+  const previous = app.slug ? app.records[app.slug] : null;
+  const isBest = !previous || time < previous.time;
+  if (app.slug && isBest) {
+    app.records[app.slug] = { time, score: app.rideScore, medal };
+    writeRecords();
+    renderShelf();
+  }
+  els.finishPar.textContent = `par ${par.toFixed(1)}${previous ? ` · best ${previous.time.toFixed(1)}` : ''}${isBest && previous ? ' · new best' : ''}`;
+  els.finishStamp.textContent = medal || 'no medal';
+  els.finishStamp.dataset.medal = medal || 'none';
+  const rows = [
+    ['Score', app.rideScore || 0],
+    ['Air time', `${stats.airTime.toFixed(1)}s`],
+    ['Tricks', stats.tricks],
+    ['Crashes', stats.crashes],
+    ['Top speed', `${Math.round(stats.maxSpeed * 3.6)} km/h`],
+  ];
+  els.finishStats.innerHTML = '';
+  for (const [label, value] of rows) {
+    const dt = document.createElement('dt');
+    dt.textContent = label;
+    const dd = document.createElement('dd');
+    dd.textContent = value;
+    els.finishStats.append(dt, dd);
+  }
+  drawRideSummary(els.finishMap, app.course, stats.lines || []);
 }
 
 function restartRide() {
@@ -618,9 +774,21 @@ els.editCancel.addEventListener('click', () => {
   else runSample().catch((err) => toast(err.message, 4000));
 });
 els.restartBtn.addEventListener('click', restartRide);
+els.soundBtn.addEventListener('click', () => {
+  audio.resume();
+  audio.setMuted(!audio.muted);
+  els.soundBtn.textContent = audio.muted ? 'Sound off' : 'Sound on';
+  els.soundBtn.setAttribute('aria-pressed', String(!audio.muted));
+});
 els.againBtn.addEventListener('click', restartRide);
 els.editBtn.addEventListener('click', openEdit);
 els.trailsBtn.addEventListener('click', () => show('intro'));
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && app.screen === 'finish') {
+    e.preventDefault();
+    restartRide();
+  }
+});
 input.onRestart(() => {
   if (app.screen === 'ride' || app.screen === 'finish') restartRide();
 });
@@ -629,26 +797,24 @@ window.addEventListener('resize', resize);
 
 async function boot() {
   resize();
+  readRecords();
   try {
     await loadMaps();
   } catch (err) {
     console.error(err);
-    els.statusNote.textContent = 'The bundled trails could not be loaded.';
     els.sampleBtn.disabled = true;
     els.shelf.hidden = true;
+    toast('The bundled trails could not be loaded.', 6000);
   }
   const status = await api.getStatus();
   app.live = Boolean(status.ok && status.live);
   app.model = status.model || null;
-  if (app.live) {
-    els.statusNote.textContent = 'Live interpretation is on. The bundled trails work without it.';
-  } else {
-    els.statusNote.textContent = 'No API key on the server, so uploads will not be interpreted. The bundled trails run without one.';
-  }
 }
 
 // A small hook so the end-to-end check can read what the app is holding.
 window.__sketchToTrail = {
+  stage,
+  game,
   get course() {
     return app.course;
   },
@@ -657,6 +823,9 @@ window.__sketchToTrail = {
   },
   get ride() {
     return game.ride ? { ...game.ride.state, length: game.ride.length } : null;
+  },
+  setAutopilot(on) {
+    game.setAutopilot(on);
   },
 };
 

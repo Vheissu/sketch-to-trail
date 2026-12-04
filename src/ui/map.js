@@ -19,6 +19,8 @@ export function createMap(canvas) {
   let diff = null;
   let reveal = 1;
   let raf = 0;
+  let scanning = false;
+  let scanT = 0;
   let box = { x: 0, y: 0, w: 1, h: 1 };
   let pathCache = null;
 
@@ -118,6 +120,33 @@ export function createMap(canvas) {
     ctx.fillRect(box.x, box.y, box.w, box.h);
     ctx.restore();
     ctx.drawImage(image, box.x, box.y, box.w, box.h);
+    if (scanning) {
+      // A pencil working across the page, row by row.
+      const rows = 7;
+      const row = Math.floor(scanT * rows);
+      const u = scanT * rows - row;
+      const dir = row % 2 === 0 ? 1 : -1;
+      const y = box.y + ((row + 0.5) / rows) * box.h;
+      const x = box.x + (dir > 0 ? u : 1 - u) * box.w;
+      ctx.save();
+      ctx.strokeStyle = PENCIL;
+      ctx.globalAlpha = 0.5;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 7]);
+      ctx.beginPath();
+      ctx.moveTo(box.x, y);
+      ctx.lineTo(box.x + box.w, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(x - 6, y - 26);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+      ctx.restore();
+    }
     if (!course) return;
 
     const pts = routePoints(course);
@@ -314,5 +343,114 @@ export function createMap(canvas) {
     get box() {
       return box;
     },
+    /** Sweep a red pencil over the photo while the sketch is being read. */
+    scan(on) {
+      cancelAnimationFrame(raf);
+      if (!on) {
+        scanning = false;
+        draw();
+        return;
+      }
+      scanning = true;
+      const start = performance.now();
+      const tick = (now) => {
+        if (!scanning) return;
+        scanT = ((now - start) / 2600) % 1;
+        draw();
+        raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+    },
   };
+}
+
+/**
+ * The route redrawn small for the finish page, with a cross where the rider
+ * came off and an arc for every jump.
+ */
+export function drawRideSummary(canvas, course, lines = []) {
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  if (!course) return;
+  const path = buildPath(course);
+  const tmp = {};
+  // Fit the route itself, not the page it was drawn on, so a small sketch
+  // still fills the strip.
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i <= 120; i++) {
+    path.at((path.length * i) / 120, tmp);
+    minX = Math.min(minX, tmp.x);
+    maxX = Math.max(maxX, tmp.x);
+    minY = Math.min(minY, tmp.y);
+    maxY = Math.max(maxY, tmp.y);
+  }
+  const pad = 26;
+  const spanX = Math.max(0.05, maxX - minX);
+  const spanY = Math.max(0.05, maxY - minY);
+  const scale = Math.min((w - pad * 2) / spanX, (h - pad * 2) / spanY);
+  const ox = (w - spanX * scale) / 2 - minX * scale;
+  const oy = (h - spanY * scale) / 2 - minY * scale;
+  const P = (x, y) => ({ x: ox + x * scale, y: oy + y * scale });
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  for (let i = 0; i <= 120; i++) {
+    path.at((path.length * i) / 120, tmp);
+    const p = P(tmp.x, tmp.y);
+    if (i === 0) ctx.moveTo(p.x, p.y);
+    else ctx.lineTo(p.x, p.y);
+  }
+  ctx.stroke();
+  // Start and finish.
+  const a = path.at(0, {});
+  const b = path.at(path.length, {});
+  const pa = P(a.x, a.y);
+  const pb = P(b.x, b.y);
+  ctx.fillStyle = PAPER;
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(pa.x, pa.y, 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.strokeStyle = PENCIL;
+  ctx.lineWidth = 3.5;
+  ctx.beginPath();
+  ctx.moveTo(pb.x - 7, pb.y - 7);
+  ctx.lineTo(pb.x + 7, pb.y + 7);
+  ctx.moveTo(pb.x + 7, pb.y - 7);
+  ctx.lineTo(pb.x - 7, pb.y + 7);
+  ctx.stroke();
+  for (const line of lines) {
+    path.at(line.s, tmp);
+    const p = P(tmp.x, tmp.y);
+    if (line.type === 'crash') {
+      ctx.strokeStyle = PENCIL;
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(p.x - 8, p.y - 8);
+      ctx.lineTo(p.x + 8, p.y + 8);
+      ctx.moveTo(p.x + 8, p.y - 8);
+      ctx.lineTo(p.x - 8, p.y + 8);
+      ctx.stroke();
+    } else if (line.airTime > 0.35) {
+      // An arc beside the trail, as wide as the air was long.
+      const r = Math.min(26, 6 + line.airTime * 12);
+      const side = line.d >= 0 ? 1 : -1;
+      const nx = -tmp.ty * side;
+      const ny = tmp.tx * side;
+      ctx.strokeStyle = line.grade === 'Clean' ? GRAPHITE : PENCIL;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(p.x + nx * r, p.y + ny * r, r, Math.atan2(-ny, -nx) - 1.2, Math.atan2(-ny, -nx) + 1.2);
+      ctx.stroke();
+    }
+  }
 }

@@ -115,19 +115,8 @@ body {
     var(--paper);
   border: 1px solid rgba(42, 38, 34, 0.28);
   border-radius: 3px 10px 6px 4px;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.6) inset, 8px 14px 30px rgba(60, 48, 30, 0.28);
+  box-shadow: 6px 10px 22px rgba(60, 48, 30, 0.24);
   padding: clamp(20px, 3vw, 40px) clamp(20px, 5vw, 64px) clamp(22px, 3.5vw, 44px) clamp(34px, 7vw, 92px);
-  transform: rotate(-0.35deg);
-}
-
-.binding {
-  position: absolute;
-  left: 14px;
-  top: 22px;
-  bottom: 22px;
-  width: 16px;
-  background: radial-gradient(circle at 50% 50%, var(--desk) 0 4px, rgba(42, 38, 34, 0.55) 4.5px 5.5px, transparent 6px) 0 0 / 16px 34px repeat-y;
-  opacity: 0.9;
 }
 
 .intro-head h1 {
@@ -235,19 +224,7 @@ textarea:focus-visible {
   background: var(--paper);
   padding: 9px;
   border: 1px solid rgba(42, 38, 34, 0.35);
-  box-shadow: 5px 8px 16px rgba(60, 48, 30, 0.22);
-  transform: rotate(1.1deg);
-}
-
-.example-photo::before {
-  content: '';
-  position: absolute;
-  top: -12px;
-  left: 16%;
-  width: 96px;
-  height: 26px;
-  background: rgba(201, 162, 75, 0.6);
-  transform: rotate(-4deg);
+  box-shadow: 3px 5px 10px rgba(60, 48, 30, 0.18);
 }
 
 .example-photo img {
@@ -416,6 +393,80 @@ textarea:focus-visible {
 .map-card-meta {
   font-size: 13px;
   color: var(--graphite);
+}
+
+.map-card-blurb {
+  font-size: 14px;
+  line-height: 1.3;
+  color: var(--graphite);
+}
+
+.map-card-meta[data-medal='gold']::before,
+.map-card-meta[data-medal='silver']::before,
+.map-card-meta[data-medal='bronze']::before {
+  content: '';
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ink);
+  background: #c9a24b;
+}
+
+.map-card-meta[data-medal='silver']::before {
+  background: #b9b6ae;
+}
+
+.map-card-meta[data-medal='bronze']::before {
+  background: #b5673a;
+}
+
+/* A secondary action: a word, not a button. */
+.link-btn {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 4px 2px 2px;
+  font: 700 17px/1 var(--ui);
+  color: var(--graphite);
+  border-bottom: 1.5px solid var(--graphite);
+  cursor: pointer;
+}
+
+.link-btn:hover {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+
+.link-btn:focus-visible {
+  outline: 2px dashed var(--pencil);
+  outline-offset: 3px;
+}
+
+/* The Ride button fills with red pencil while the trail counts itself in. */
+.btn.is-counting {
+  position: relative;
+  overflow: hidden;
+  background: var(--ink);
+}
+
+.btn.is-counting::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--pencil);
+  transform-origin: left;
+  animation: fill-up 2.6s linear forwards;
+}
+
+@keyframes fill-up {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
 }
 
 /* ------------------------------------------------------------------ map */
@@ -629,10 +680,158 @@ textarea:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+.hud-time {
+  position: absolute;
+  top: max(10px, env(safe-area-inset-top));
+  left: max(16px, env(safe-area-inset-left));
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-time .timer {
+  position: static;
+  font: 400 46px/0.9 var(--hand);
+}
+
+.delta {
+  font-size: 14px;
+  color: var(--graphite);
+}
+
+.hud-score {
+  position: absolute;
+  top: max(10px, env(safe-area-inset-top));
+  right: max(16px, env(safe-area-inset-right));
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.score {
+  font: 400 40px/0.9 var(--hand);
+  color: var(--pencil);
+}
+
+.combo {
+  min-height: 18px;
+  font: 700 15px/1.2 var(--ui);
+  color: var(--pencil);
+}
+
+.speed {
+  position: absolute;
+  left: max(16px, env(safe-area-inset-left));
+  bottom: max(18px, env(safe-area-inset-bottom));
+  font: 400 34px/0.9 var(--hand);
+  font-variant-numeric: tabular-nums;
+}
+
+.speed small {
+  font: 700 13px/1 var(--ui);
+  color: var(--graphite);
+  margin-left: 5px;
+}
+
+/* Tricks and points, written beside the rider in red pencil. */
+.trick {
+  position: absolute;
+  left: 50%;
+  top: 26%;
+  transform: translateX(-50%) rotate(-2deg);
+  font: 400 clamp(30px, 4.4vw, 52px)/1 var(--hand);
+  color: var(--pencil);
+  text-shadow: 0 0 8px var(--paper), 0 0 3px var(--paper);
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.trick.is-live {
+  opacity: 0.75;
+}
+
+.trick.is-banked {
+  opacity: 1;
+}
+
+.trick.is-rough {
+  color: var(--graphite);
+}
+
+.trick.is-lost {
+  opacity: 1;
+  color: var(--graphite);
+  text-decoration: line-through;
+  text-decoration-thickness: 3px;
+  text-decoration-color: var(--pencil);
+}
+
+.countdown {
+  position: absolute;
+  left: 50%;
+  top: 38%;
+  transform: translate(-50%, -50%);
+  font: 400 clamp(90px, 16vw, 190px)/1 var(--hand);
+  color: var(--ink);
+  text-shadow: 0 0 12px var(--paper), 0 0 4px var(--paper);
+  opacity: 0;
+}
+
+.countdown.is-on {
+  animation: count-in 0.55s ease-out forwards;
+}
+
+@keyframes count-in {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.5) rotate(-4deg);
+  }
+  25% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.9) rotate(2deg);
+  }
+}
+
+/* A crash is scrawled across the frame, not announced in a toast. */
+.crash {
+  position: absolute;
+  left: 50%;
+  top: 42%;
+  transform: translate(-50%, -50%) rotate(-5deg);
+  font: 400 clamp(54px, 9vw, 120px)/0.95 var(--hand);
+  color: var(--pencil);
+  text-shadow: 0 0 14px var(--paper), 0 0 4px var(--paper);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.crash.is-on {
+  animation: scrawl 1.3s ease-out forwards;
+}
+
+@keyframes scrawl {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) rotate(-9deg) scale(1.25);
+  }
+  12% {
+    opacity: 1;
+    transform: translate(-50%, -50%) rotate(-5deg) scale(1);
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
 .text-btn {
   position: absolute;
-  top: max(8px, env(safe-area-inset-top));
-  left: max(12px, env(safe-area-inset-left));
+  bottom: max(16px, env(safe-area-inset-bottom));
+  right: max(14px, env(safe-area-inset-right));
   pointer-events: auto;
   appearance: none;
   border: 0;
@@ -642,6 +841,19 @@ textarea:focus-visible {
   padding: 6px 8px;
   cursor: pointer;
   border-bottom: 2px solid var(--ink);
+}
+
+.hud-buttons {
+  position: absolute;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  right: max(14px, env(safe-area-inset-right));
+  display: flex;
+  gap: 16px;
+  pointer-events: none;
+}
+
+.hud-buttons .text-btn {
+  position: static;
 }
 
 .text-btn kbd {
@@ -746,6 +958,17 @@ textarea:focus-visible {
   .hint {
     display: none;
   }
+
+  /* The thumb buttons own the bottom of the screen, so the small text
+     buttons move up out of their way. */
+  .hud-buttons {
+    bottom: auto;
+    top: max(74px, calc(env(safe-area-inset-top) + 62px));
+    right: max(14px, env(safe-area-inset-right));
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 10px;
+  }
 }
 
 /* ---------------------------------------------------------------- finish */
@@ -755,24 +978,131 @@ textarea:focus-visible {
   left: 50%;
   bottom: max(26px, env(safe-area-inset-bottom));
   transform: translateX(-50%) rotate(-0.4deg);
-  width: min(92vw, 460px);
+  width: min(94vw, 560px);
   background: var(--paper);
   border: 1px solid rgba(42, 38, 34, 0.35);
   border-radius: 4px 10px 6px 8px;
   box-shadow: 6px 10px 22px rgba(60, 48, 30, 0.3);
-  padding: 18px 22px 20px;
+  padding: 18px 22px 16px;
   text-align: center;
+  animation: page-in 0.35s ease-out;
+}
+
+@keyframes page-in {
+  from {
+    transform: translateX(-50%) translateY(30px) rotate(1.5deg);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(-50%) rotate(-0.4deg);
+    opacity: 1;
+  }
+}
+
+/* On a wide screen the page sits to one side, so the rider and the finish
+   gate stay in view beside it. */
+@media (min-width: 1000px) {
+  .panel {
+    left: auto;
+    right: max(30px, 4vw);
+    bottom: 50%;
+    transform: translateY(50%) rotate(0.7deg);
+    animation-name: page-in-side;
+  }
+}
+
+@keyframes page-in-side {
+  from {
+    transform: translateY(58%) rotate(-1.2deg);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(50%) rotate(0.7deg);
+    opacity: 1;
+  }
+}
+
+.finish-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  text-align: left;
+}
+
+.finish-stamp {
+  flex: none;
+  width: 92px;
+  height: 92px;
+  display: grid;
+  place-items: center;
+  border: 3px solid var(--graphite);
+  border-radius: 50%;
+  font: 400 22px/1 var(--hand);
+  color: var(--graphite);
+  transform: rotate(-12deg);
+  text-transform: lowercase;
+}
+
+.finish-stamp[data-medal='gold'] {
+  border-color: #a8842f;
+  color: #a8842f;
+  background: rgba(201, 162, 75, 0.18);
+}
+
+.finish-stamp[data-medal='silver'] {
+  border-color: #7d7a72;
+  color: #6d675e;
+  background: rgba(154, 148, 138, 0.18);
+}
+
+.finish-stamp[data-medal='bronze'] {
+  border-color: #9c6238;
+  color: #9c6238;
+  background: rgba(181, 103, 58, 0.16);
 }
 
 .panel h2 {
   margin: 0;
-  font-size: 34px;
-  line-height: 1;
+  font: 400 76px/0.85 var(--hand);
+  color: var(--pencil);
+  font-variant-numeric: tabular-nums;
 }
 
 .panel p {
-  margin: 6px 0 14px;
+  margin: 4px 0 0;
   color: var(--graphite);
+  font-size: 16px;
+}
+
+#finish-map {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 10px 0 6px;
+  background: var(--paper-shade);
+  border: 1px solid rgba(42, 38, 34, 0.22);
+}
+
+.stats {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: auto auto;
+  grid-auto-columns: max-content;
+  justify-content: center;
+  gap: 2px 26px;
+  margin: 0 0 12px;
+}
+
+.stats dt {
+  font-size: 13px;
+  color: var(--graphite);
+  text-transform: lowercase;
+}
+
+.stats dd {
+  margin: 0;
+  font: 400 26px/1 var(--hand);
 }
 
 .panel-actions {
